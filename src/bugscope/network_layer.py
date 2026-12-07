@@ -2093,7 +2093,6 @@ def audit_gating_utilization(
                 bc = b_s - np.mean(b_s)
                 na = float(np.linalg.norm(ac))
                 nb = float(np.linalg.norm(bc))
-                norm_b_s = float(np.linalg.norm(b_s))
                 # A vector is "constant" only when its spread is at the rounding floor of the
                 # centering operation. Comparing the centered norm to the FULL norm (as before)
                 # declares any DC/AC ratio >= 1e12 constant, which is false and silently drops a

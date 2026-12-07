@@ -97,6 +97,7 @@ print("Strict JSON    :", obs.paths["numbers_json"])
 | **Layer 2: Network** (`bugscope.network_layer`) | `audit_threshold_clipping`, `analyze_operator_spectrum`, `evaluate_operator_null_ensemble`, `capture_packet_atlas`, `analyze_receptive_fields_and_selectivity`, `analyze_cross_modal_overlap`, `analyze_coupling_graph`, `audit_gating_utilization`. |
 | **Layer 3: Learning** (`bugscope.learning_layer`) | `inspect_learning_trajectory` — ID-keyed drift, update locality, template crowding, deadening/saturation/distinction-loss flags. |
 | **RF / DSP & MSO** (`frequency_layer`, `mso_layer`) | `measure_vna_bode`, `measure_broadband_coherence`, `measure_thd_sfdr`, `compute_spectral_waterfall`, `extract_mso_digital_lanes`, `probe_precision_diff`, `probe_step_refinement`. |
+| **Multi-Hop Relay Alignment** (`bugscope.relay_layer`) | `probe_complex_lag_alignment`, `audit_multihop_wave_relay` — cross-hop complex lag-correlation (`re_overlap`, `abs_overlap`, `re_full`), stub-truncation vs. full-window alignment, global phase rotation vs. internal phase scrambling, per-channel lag dispersion, out-of-support leakage, and additive lag closure. |
 | **Adapters** (`bugscope.adapters`) | `PyTorchEncoderAdapter`, `PyTorchNetworkAdapter`, `analyze_pytorch_schematic`, `capture_pytorch_gradients`. |
 
 For full instrument documentation, contracts, and API reference, see [`MANUAL.md`](MANUAL.md).
@@ -109,7 +110,7 @@ For full instrument documentation, contracts, and API reference, see [`MANUAL.md
 pytest -q
 ```
 
-All `109` tests verify read-only physical invariants (`dS == 0.0`, `sd == 0.0`), strict RFC-8259 JSON serialization, zero external repo coupling, and end-to-end rendering.
+All `132` tests verify read-only physical invariants (`dS == 0.0`, `sd == 0.0`), strict RFC-8259 JSON serialization, zero external repo coupling, and end-to-end rendering.
 
 ## License
 

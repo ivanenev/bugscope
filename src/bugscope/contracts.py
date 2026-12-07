@@ -8,14 +8,13 @@ implementing `EncoderAdapter`, `NetworkAdapter`, and/or producing `LearningSnaps
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass, field
 import hashlib
 import json
 import math
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
 import numpy as np
-
 
 VALID_GRAPH_COMPLETENESS = (
     "exact_adapter_topology",

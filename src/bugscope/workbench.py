@@ -19,7 +19,6 @@ from bugscope.contracts import (
     sanitize_for_strict_json,
 )
 
-
 _SECTION_KEYS = (
     "four_panel_flow",
     "vna_bode",
@@ -27,6 +26,7 @@ _SECTION_KEYS = (
     "thd_sfdr",
     "spectral_waterfall",
     "mso_lanes",
+    "relay_alignment",
     "architecture_analysis",
     "precision_diff",
     "step_refinement",
@@ -58,6 +58,7 @@ def build_workbench_bundle(
     thd_sfdr: Optional[Mapping[str, Any]] = None,
     spectral_waterfall: Optional[Mapping[str, Any]] = None,
     mso_lanes: Optional[Mapping[str, Any]] = None,
+    relay_alignment: Optional[Mapping[str, Any]] = None,
     architecture_analysis: Optional[Mapping[str, Any]] = None,
     precision_diff: Optional[Mapping[str, Any]] = None,
     step_refinement: Optional[Mapping[str, Any]] = None,
@@ -73,6 +74,7 @@ def build_workbench_bundle(
         "thd_sfdr": _normalize_section(thd_sfdr) if thd_sfdr is not None else None,
         "spectral_waterfall": _normalize_section(spectral_waterfall) if spectral_waterfall is not None else None,
         "mso_lanes": _normalize_section(mso_lanes) if mso_lanes is not None else None,
+        "relay_alignment": _normalize_section(relay_alignment) if relay_alignment is not None else None,
         "architecture_analysis": _normalize_section(architecture_analysis) if architecture_analysis is not None else None,
         "precision_diff": _normalize_section(precision_diff) if precision_diff is not None else None,
         "step_refinement": _normalize_section(step_refinement) if step_refinement is not None else None,
@@ -126,6 +128,7 @@ def render_workbench_html(
             thd_sfdr=bundle.get("thd_sfdr"),
             spectral_waterfall=bundle.get("spectral_waterfall"),
             mso_lanes=bundle.get("mso_lanes"),
+            relay_alignment=bundle.get("relay_alignment"),
             architecture_analysis=bundle.get("architecture_analysis"),
             precision_diff=bundle.get("precision_diff"),
             step_refinement=bundle.get("step_refinement"),
@@ -861,6 +864,206 @@ canvas.waterfall {{
     return card;
   }}
 
+  function renderRelayAlignment(data) {{
+    const card = el("section", {{ className: "card", "data-section": "relay_alignment" }});
+    card.appendChild(el("h2", {{ textContent: "Cross-Hop Complex Lag-Correlation & Window Alignment" }}));
+    if (data.lag_convention) {{
+      card.appendChild(el("div", {{ className: "note", textContent: String(data.lag_convention) }}));
+    }}
+
+    const isMulti = (data.kind === "bugscope_multihop_wave_relay_audit");
+    const ov = isMulti ? (data.overall_summary || {{}}) : (data.summary || {{}});
+    if (isMulti) {{
+      card.appendChild(el("div", {{ className: "kpi-row" }}, [
+        kpi("Hops", fmt(ov.n_hops, 0)),
+        kpi("Min Zero-Lag Re", fmt(ov.min_consecutive_zero_lag_re, 4)),
+        kpi("Min Best-Lag Re", fmt(ov.min_consecutive_best_inphase_re, 4)),
+        kpi("Max Lag Gain", fmt(ov.max_consecutive_lag_shift_gain, 4)),
+        kpi("Max |Lag*|", fmt(ov.max_abs_consecutive_best_lag, 0)),
+        kpi("Truncated", fmt(ov.any_boundary_truncated)),
+        kpi("Read-Only", fmt(data.read_only_ok))
+      ]));
+    }} else {{
+      const z = ov.zero_lag || {{}};
+      const b = (ov.best_inphase_full && ov.best_inphase_full.re_overlap !== null)
+        ? ov.best_inphase_full
+        : (ov.best_inphase_overlap || {{}});
+      card.appendChild(el("div", {{ className: "kpi-row" }}, [
+        kpi("Zero-Lag Re", fmt(z.re_overlap, 4)),
+        kpi("Best Lag*", fmt(b.lag, 0)),
+        kpi("Best Re (ov)", fmt(b.re_overlap, 4)),
+        kpi("Best Re (full)", fmt(b.re_full, 4)),
+        kpi("Truncated", fmt(ov.boundary_truncated_at_best_inphase)),
+        kpi("Diagnosis", fmt(ov.primary_alignment_diagnosis)),
+        kpi("Read-Only", fmt(data.read_only_ok))
+      ]));
+    }}
+
+    if (isMulti && Array.isArray(data.hop_inventory)) {{
+      card.appendChild(el("h3", {{ textContent: "Hop Inventory" }}));
+      card.appendChild(el("table", null, [
+        el("thead", null, [el("tr", null, [
+          el("th", {{ textContent: "#" }}),
+          el("th", {{ textContent: "Hop" }}),
+          el("th", {{ textContent: "Shape" }}),
+          el("th", {{ textContent: "T / T0" }}),
+          el("th", {{ textContent: "L2 Norm" }}),
+          el("th", {{ textContent: "Energy vs Hop0 (dB)" }}),
+          el("th", {{ textContent: "Out-of-Support Frac" }})
+        ])]),
+        el("tbody", null, data.hop_inventory.map(h => el("tr", null, [
+          el("td", {{ textContent: String(h.hop_index) }}),
+          el("td", {{ textContent: String(h.name) }}),
+          el("td", {{ textContent: JSON.stringify(h.shape) }}),
+          el("td", {{ textContent: fmt(h.temporal_ratio_vs_hop0, 3) }}),
+          el("td", {{ textContent: fmt(h.l2_norm, 4) }}),
+          el("td", {{ textContent: fmt(h.energy_ratio_vs_hop0_db, 2) }}),
+          el("td", {{ textContent: fmt(h.out_of_support_energy_frac, 4) }})
+        ])))
+      ]));
+    }}
+
+    function lagCurveSVG(tr) {{
+      const W = 540, H = 200, padL = 52, padR = 16, padT = 20, padB = 28;
+      const svg = svgEl("svg", {{ class: "plot", viewBox: "0 0 " + W + " " + H }});
+      const c = tr.curves || {{}};
+      const xs = c.lags || [];
+      const s = tr.summary || {{}};
+      const trLabel = tr.transition_label || ((tr.source_name || "source") + " -> " + (tr.target_name || "target"));
+      const title = trLabel + " | diag=" + (s.primary_alignment_diagnosis || "unknown");
+      const tEl = svgEl("text", {{ x: padL, y: 13, fill: "#8ea0be", "font-size": 10, "font-family": "monospace" }});
+      tEl.textContent = title;
+      svg.appendChild(tEl);
+
+      let xmin = Infinity, xmax = -Infinity;
+      for (let i = 0; i < xs.length; i++) {{
+        const xv = xs[i];
+        if (xv !== null && xv !== undefined && Number.isFinite(xv)) {{
+          if (xv < xmin) xmin = xv;
+          if (xv > xmax) xmax = xv;
+        }}
+      }}
+      if (!Number.isFinite(xmin) || !Number.isFinite(xmax)) return svg;
+      const sx = x => padL + (xmax === xmin ? 0.5 : (x - xmin) / (xmax - xmin)) * (W - padL - padR);
+      const sy = y => H - padB - ((y - (-1.05)) / 2.10) * (H - padT - padB);
+
+      svg.appendChild(svgEl("line", {{ x1: padL, y1: sy(0), x2: W - padR, y2: sy(0), stroke: "#26324a", "stroke-width": 1 }}));
+      if (xmin <= 0 && xmax >= 0) {{
+        svg.appendChild(svgEl("line", {{ x1: sx(0), y1: padT, x2: sx(0), y2: H - padB, stroke: "#475569", "stroke-dasharray": "4,3", "stroke-width": 1 }}));
+      }}
+      const bestPt = (s.best_inphase_full && s.best_inphase_full.re_overlap !== null)
+        ? s.best_inphase_full
+        : s.best_inphase_overlap;
+      if (bestPt && bestPt.lag !== null && bestPt.lag !== undefined && Number.isFinite(bestPt.lag)) {{
+        svg.appendChild(svgEl("line", {{ x1: sx(bestPt.lag), y1: padT, x2: sx(bestPt.lag), y2: H - padB, stroke: "#34d399", "stroke-dasharray": "3,3", "stroke-width": 1.2 }}));
+      }}
+
+      const series = [
+        [c.abs_overlap || [], "#a78bfa", "1.4"],
+        [c.re_full || [], "#fbbf24", "1.4"],
+        [c.re_overlap || [], "#38bdf8", "2.0"]
+      ];
+      function flushSeg(seg, col, sw) {{
+        if (seg.length > 1) {{
+          svg.appendChild(svgEl("polyline", {{ points: seg.join(" "), fill: "none", stroke: col, "stroke-width": sw }}));
+        }} else if (seg.length === 1) {{
+          const parts = seg[0].split(",");
+          svg.appendChild(svgEl("circle", {{ cx: parts[0], cy: parts[1], r: 3, fill: col }}));
+        }}
+      }}
+      for (const [ys, col, sw] of series) {{
+        let seg = [];
+        for (let i = 0; i < xs.length; i++) {{
+          const x = xs[i];
+          const y = ys[i];
+          if (x !== null && x !== undefined && Number.isFinite(x) && y !== null && y !== undefined && Number.isFinite(y)) {{
+            seg.push(sx(x).toFixed(1) + "," + sy(y).toFixed(1));
+          }} else if (seg.length > 0) {{
+            flushSeg(seg, col, sw);
+            seg = [];
+          }}
+        }}
+        flushSeg(seg, col, sw);
+      }}
+      const leg = svgEl("text", {{ x: padL, y: H - 8, fill: "#8ea0be", "font-size": 9, "font-family": "monospace" }});
+      leg.textContent = "lag [" + xmin + ".." + xmax + "] | cyan=re_overlap  violet=abs_overlap  amber=re_full  green=best_lag";
+      svg.appendChild(leg);
+      return svg;
+    }}
+
+    const transitions = isMulti ? (data.consecutive_transitions || []) : [data];
+    card.appendChild(el("h3", {{ textContent: isMulti ? "Consecutive Hop Transitions" : "Transition Summary" }}));
+    card.appendChild(el("table", null, [
+      el("thead", null, [el("tr", null, [
+        el("th", {{ textContent: "Transition" }}),
+        el("th", {{ textContent: "Zero-Lag Re" }}),
+        el("th", {{ textContent: "Best Lag*" }}),
+        el("th", {{ textContent: "Best Re (ov)" }}),
+        el("th", {{ textContent: "Best Re (full)" }}),
+        el("th", {{ textContent: "Best |z| (ov)" }}),
+        el("th", {{ textContent: "Phase (rad)" }}),
+        el("th", {{ textContent: "Overlap" }}),
+        el("th", {{ textContent: "Target Clipped" }}),
+        el("th", {{ textContent: "Diagnosis" }})
+      ])]),
+      el("tbody", null, transitions.map(tr => {{
+        const s = tr.summary || {{}};
+        const z = s.zero_lag || {{}};
+        const b = (s.best_inphase_full && s.best_inphase_full.re_overlap !== null)
+          ? s.best_inphase_full
+          : (s.best_inphase_overlap || {{}});
+        const c = (s.best_coherent_full && s.best_coherent_full.abs_overlap !== null)
+          ? s.best_coherent_full
+          : (s.best_coherent_overlap || {{}});
+        const ovStr = (b.overlap_len !== undefined && b.overlap_len !== null)
+          ? (String(b.overlap_len) + " (" + fmt(b.overlap_frac_min, 2) + ")")
+          : "null";
+        const rowLabel = tr.transition_label || ((tr.source_name || "source") + " -> " + (tr.target_name || "target"));
+        return el("tr", null, [
+          el("td", {{ textContent: String(rowLabel) }}),
+          el("td", {{ textContent: fmt(z.re_overlap, 4) }}),
+          el("td", {{ textContent: fmt(b.lag, 0) }}),
+          el("td", {{ textContent: fmt(b.re_overlap, 4) }}),
+          el("td", {{ textContent: fmt(b.re_full, 4) }}),
+          el("td", {{ textContent: fmt(c.abs_overlap, 4) }}),
+          el("td", {{ textContent: fmt(b.phase_offset_rad, 3) }}),
+          el("td", {{ textContent: ovStr }}),
+          el("td", {{ textContent: fmt(s.target_energy_clipped_at_best_inphase, 3) }}),
+          el("td", {{ textContent: String(s.primary_alignment_diagnosis || "") }})
+        ]);
+      }}))
+    ]));
+
+    const grid = el("div", {{ className: "grid-2" }});
+    for (const tr of transitions) {{
+      grid.appendChild(lagCurveSVG(tr));
+    }}
+    card.appendChild(grid);
+
+    if (isMulti && Array.isArray(data.lag_closure_checks) && data.lag_closure_checks.length > 0) {{
+      card.appendChild(el("h3", {{ textContent: "Additive Lag Closure Checks" }}));
+      card.appendChild(el("table", null, [
+        el("thead", null, [el("tr", null, [
+          el("th", {{ textContent: "Path" }}),
+          el("th", {{ textContent: "tau(0->k)" }}),
+          el("th", {{ textContent: "tau(k->k+1)" }}),
+          el("th", {{ textContent: "Predicted" }}),
+          el("th", {{ textContent: "Observed" }}),
+          el("th", {{ textContent: "Closure Err" }})
+        ])]),
+        el("tbody", null, data.lag_closure_checks.map(lc => el("tr", null, [
+          el("td", {{ textContent: lc.anchor_hop + " -> " + lc.via_hop + " -> " + lc.target_hop }}),
+          el("td", {{ textContent: fmt(lc.lag_anchor_to_via, 0) }}),
+          el("td", {{ textContent: fmt(lc.lag_via_to_target, 0) }}),
+          el("td", {{ textContent: fmt(lc.predicted_anchor_to_target_lag, 0) }}),
+          el("td", {{ textContent: fmt(lc.observed_anchor_to_target_lag, 0) }}),
+          el("td", {{ textContent: fmt(lc.closure_error_frames, 0) }})
+        ])))
+      ]));
+    }}
+    return card;
+  }}
+
   function renderOptInProbes(prec, ref) {{
     const card = el("section", {{ className: "card", "data-section": "opt_in_probes" }});
     card.appendChild(el("h2", {{ textContent: "Opt-In Numerical Precision & Step-Refinement Probes" }}));
@@ -900,6 +1103,7 @@ canvas.waterfall {{
   if (sections.thd_sfdr) cards.push(["thd_sfdr", "THD / SFDR", renderThdSfdr(sections.thd_sfdr)]);
   if (sections.spectral_waterfall) cards.push(["spectral_waterfall", "Waterfall", renderWaterfall(sections.spectral_waterfall)]);
   if (sections.mso_lanes) cards.push(["mso_lanes", "MSO Lanes", renderMsoLanes(sections.mso_lanes)]);
+  if (sections.relay_alignment) cards.push(["relay_alignment", "Relay Lag Alignment", renderRelayAlignment(sections.relay_alignment)]);
   if (sections.architecture_analysis) cards.push(["architecture_analysis", "Schematic", renderArchitecture(sections.architecture_analysis)]);
   if (sections.captures) cards.push(["captures", "Long Captures", renderCaptures(sections.captures)]);
   if (sections.metrics) cards.push(["metrics", "Signal / Network / Encoder / Decoder", renderMetrics(sections.metrics)]);

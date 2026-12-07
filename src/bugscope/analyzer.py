@@ -36,11 +36,9 @@ from bugscope.taps import (
     _safe_diff_l2_norm,
     _safe_factored_ratio,
     _safe_l2_and_rms,
-    _safe_rel_diff_norm,
     _safe_rel_diff_norm_with_status,
     _scale_array,
 )
-
 
 _LINEAR_OPS = frozenset({
     "matmul", "dot", "vdot", "inner", "outer", "tensordot", "einsum",

@@ -41,6 +41,8 @@ from bugscope import (
     evaluate_operator_null_ensemble,
     probe_linear_and_knn,
 )
+
+
 # ---------------------------------------------------------------------------------------------
 # M1 — "spectral-radius-matched" null is a tautology on the default 1-hop LINEAR path
 # ---------------------------------------------------------------------------------------------

@@ -176,7 +176,8 @@ def test_render_validation_errors(tmp_path):
     with pytest.raises(ValueError):
         # inconsistent D between frames
         render_long_capture([np.zeros((4, 6)), np.zeros((5, 6))], tmp_path / "x.png")
-    bad = np.zeros((4, 6), dtype=np.complex128); bad[0, 0] = np.nan
+    bad = np.zeros((4, 6), dtype=np.complex128)
+    bad[0, 0] = np.nan
     with pytest.raises(ValueError):
         render_long_capture([bad], tmp_path / "x.png")
     with pytest.raises(ValueError):

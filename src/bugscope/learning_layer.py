@@ -246,7 +246,6 @@ def inspect_learning_trajectory(
         raise ValueError("inspect_learning_trajectory requires at least 2 chronological snapshots.")
 
     ordered = sorted(snapshots, key=lambda s: s.step)
-    init_snap = ordered[0]
     group_names = sorted(set().union(*(s.parameter_groups.keys() for s in ordered)))
 
     param_trajectories: Dict[str, List[Dict[str, Any]]] = {g: [] for g in group_names}

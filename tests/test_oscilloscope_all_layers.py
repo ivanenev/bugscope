@@ -1976,7 +1976,7 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
         with pytest.raises(ValueError, match="perturbation_rel_eps"):
             probe_empirical_math_properties(lambda z: z, np.array([1.0]), perturbation_rel_eps=bad_eps)
 
-    # (g) AST: match/case, try/except* (TryStar), nested for/with target mutations, dynamic tap(), inline lambda on def line!
+    # (g) AST: match/case, try/except & try/except* (TryStar on Python >= 3.11), nested for/with target mutations, dynamic tap(), inline lambda on def line!
     def _ast_r16_real(self, x, mode, tag_var):
         tap(tag_var, x)
         match mode:
@@ -1989,7 +1989,7 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
                 y = y + ext_inner(self.cur)  # noqa: F821
         try:
             z = y
-        except* ValueError:
+        except ValueError:
             z = y + ext_except_op(x)  # noqa: F821
         return z
 
@@ -2000,6 +2000,30 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     assert "ext_inner" in ast_r16["opaque_calls"]
     assert "ext_except_op" in ast_r16["opaque_calls"]
     assert "self.idx" in ast_r16["state_mutations"] and "self.cur" in ast_r16["state_mutations"]
+
+    import sys as _sys
+
+    if _sys.version_info >= (3, 11):
+        import importlib.util as _ilu
+        import tempfile as _tf
+
+        with _tf.TemporaryDirectory() as _td:
+            _p_star = Path(_td) / "_trystar_probe.py"
+            _p_star.write_text(
+                "def _trystar_fn(x):\n"
+                "    try:\n"
+                "        z = x\n"
+                "    except* ValueError:\n"
+                "        z = x + ext_except_star_op(x)\n"
+                "    return z\n",
+                encoding="utf-8",
+            )
+            _spec = _ilu.spec_from_file_location("_trystar_probe", str(_p_star))
+            assert _spec is not None and _spec.loader is not None
+            _mod = _ilu.module_from_spec(_spec)
+            _spec.loader.exec_module(_mod)
+            ast_star = analyze_callable_math_and_schematic(_mod._trystar_fn)
+            assert "ext_except_star_op" in ast_star["opaque_calls"]
 
     import inspect as _inspect
     def _outer_with_cb(x, cb=lambda z: np.sin(z)):

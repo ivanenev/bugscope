@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Union
 import numpy as np
 
 from .capture_layer import render_long_capture
+from .relay_layer import audit_multihop_wave_relay
 from .resonance_layer import (
     analyze_compartment_resonance,
     audit_geometry_permutation,
@@ -54,6 +55,7 @@ class Observation:
     captures: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     resonance: Dict[str, Any] = field(default_factory=dict)
     oscilloscope: Optional[Dict[str, Any]] = None
+    relay_alignment: Optional[Dict[str, Any]] = None
 
     def __getitem__(self, key: str) -> Any:
         return self.paths[key]
@@ -197,6 +199,10 @@ def observe(
     kernels: Optional[np.ndarray] = None,
     activations: Optional[np.ndarray] = None,
     forward_fn: Optional[Callable[[np.ndarray], Any]] = None,
+    relay_hops: Optional[Union[Mapping[str, Any], Sequence[Any]]] = None,
+    relay_max_lag: Optional[int] = None,
+    relay_min_overlap: Optional[int] = None,
+    relay_support_mask: Optional[np.ndarray] = None,
     metrics: Optional[Mapping[str, Any]] = None,
     out_dir: Union[str, Path] = "bugscope_out",
     name: str = "oscilloscope",
@@ -231,6 +237,12 @@ def observe(
         Any activation tensor with samples on the first axis → partial-resonance audit.
     forward_fn
         Optional `kernels -> response` callable → causal geometry-permutation audit.
+    relay_hops
+        Optional ordered mapping `{hop_name: wavefield}` or sequence `[(hop_name, wavefield), ...]`
+        with `>= 2` complex/real wavefields → cross-hop complex lag-correlation, temporal-window
+        truncation, and additive lag-closure audit (`audit_multihop_wave_relay`).
+    relay_max_lag, relay_min_overlap, relay_support_mask
+        Optional lag-window and support-mask settings forwarded to `audit_multihop_wave_relay`.
     metrics
         Extra `{label: value}` numbers to display (encoder/decoder losses, accuracies, timings).
     out_dir, name
@@ -248,6 +260,17 @@ def observe(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     paths: Dict[str, Path] = {}
+    relay_hop_names: list = []
+    if relay_hops is not None:
+        if isinstance(relay_hops, Mapping):
+            relay_hop_names = [str(k) for k in relay_hops.keys()]
+        else:
+            relay_hops = list(relay_hops)
+            relay_hop_names = [
+                str(item[0]) if isinstance(item, (tuple, list)) and len(item) == 2 else f"hop_{i}"
+                for i, item in enumerate(relay_hops)
+            ]
+
     numbers: Dict[str, Any] = {
         "kind": "bugscope_observation",
         "schema_version": "1.0",
@@ -260,9 +283,11 @@ def observe(
             "kernels": (list(np.shape(kernels)) if kernels is not None else None),
             "activations": (list(np.shape(activations)) if activations is not None else None),
             "forward_fn": forward_fn is not None,
+            "relay_hops": relay_hop_names,
         },
         "resonance": {},
         "captures": {},
+        "relay_alignment": None,
         "metrics": dict(metrics) if metrics else {},
     }
 
@@ -286,6 +311,17 @@ def observe(
     if kernels is not None and forward_fn is not None:
         numbers["resonance"]["geometry_permutation"] = audit_geometry_permutation(
             kernels, forward_fn, seed=int(seed))
+
+    # ---------------- 2b. multi-hop complex lag-correlation & window alignment ----------------
+    relay_alignment: Optional[Dict[str, Any]] = None
+    if relay_hops is not None:
+        relay_alignment = audit_multihop_wave_relay(
+            relay_hops,
+            max_lag=relay_max_lag,
+            min_overlap=relay_min_overlap,
+            support_mask=relay_support_mask,
+        )
+        numbers["relay_alignment"] = relay_alignment
 
     # ---------------- 3. network / encoder / learning layers ----------------
     oscilloscope: Optional[Dict[str, Any]] = None
@@ -320,6 +356,13 @@ def observe(
             for it in capture_items]})
     if numbers["resonance"]:
         metric_groups.append({"title": "resonance", "rows": _flatten_scalars(numbers["resonance"])})
+    if relay_alignment is not None:
+        metric_groups.append(
+            {
+                "title": "relay alignment",
+                "rows": _flatten_scalars(relay_alignment.get("overall_summary", {})),
+            }
+        )
     if oscilloscope is None:
         metric_groups.append({"title": "omitted layers", "rows": [[
             "oscilloscope", numbers["oscilloscope_omitted_because"]]]})
@@ -329,6 +372,7 @@ def observe(
 
     bundle = build_workbench_bundle(
         title=title or f"{name} — bugscope",
+        relay_alignment=relay_alignment,
         captures={"items": capture_items} if capture_items else None,
         metrics={"groups": metric_groups} if metric_groups else None,
         metadata={
@@ -360,6 +404,7 @@ def observe(
         captures=numbers.get("captures", {}),
         resonance=numbers.get("resonance", {}),
         oscilloscope=oscilloscope,
+        relay_alignment=relay_alignment,
     )
 
 

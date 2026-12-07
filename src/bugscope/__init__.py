@@ -188,6 +188,10 @@ __all__ = [
     "magnitude_only",
     "global_rotate",
     "coherent_downsample",
+    "LAG_SIGN_CONVENTION",
+    "DIAGNOSIS_THRESHOLDS",
+    "probe_complex_lag_alignment",
+    "audit_multihop_wave_relay",
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -214,6 +218,18 @@ from .controls import (
 )
 from .controls import (
     scramble_phase as scramble_phase,
+)
+from .relay_layer import (  # noqa: E402
+    DIAGNOSIS_THRESHOLDS as DIAGNOSIS_THRESHOLDS,
+)
+from .relay_layer import (
+    LAG_SIGN_CONVENTION as LAG_SIGN_CONVENTION,
+)
+from .relay_layer import (
+    audit_multihop_wave_relay as audit_multihop_wave_relay,
+)
+from .relay_layer import (
+    probe_complex_lag_alignment as probe_complex_lag_alignment,
 )
 from .resonance_layer import (  # noqa: E402
     analyze_compartment_resonance as analyze_compartment_resonance,

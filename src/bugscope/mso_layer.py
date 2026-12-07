@@ -6,7 +6,7 @@ Strictly architecture-independent, NumPy-only, overflow/underflow-safe, and RFC 
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 import numpy as np
 

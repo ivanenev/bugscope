@@ -19,7 +19,6 @@ from bugscope.contracts import (
     sanitize_for_strict_json,
 )
 
-
 _SECTION_KEYS = (
     "four_panel_flow",
     "vna_bode",

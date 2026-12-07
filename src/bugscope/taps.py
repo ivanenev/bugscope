@@ -15,11 +15,11 @@ Contract guarantees:
 
 from __future__ import annotations
 
-from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
 import fnmatch
 import math
 import time
+from contextvars import ContextVar, Token
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np

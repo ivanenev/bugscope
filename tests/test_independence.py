@@ -44,7 +44,7 @@ def test_only_declared_dependencies_imported_in_bugscope_ast() -> None:
                 top = node.module.split(".")[0]
                 if top not in STDLIB_NAMES and top not in ALLOWED_THIRD_PARTY:
                     violations.append(f"{py_file.name}: from {node.module} import ...")
-    assert not violations, f"Undeclared imports found in bugscope:\n" + "\n".join(violations)
+    assert not violations, "Undeclared imports found in bugscope:\n" + "\n".join(violations)
 
 
 def test_clean_subprocess_runs_standalone() -> None:

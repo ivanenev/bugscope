@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
 
 import numpy as np
 import pytest
@@ -232,7 +232,6 @@ def test_layer1_resolution_audit_grid_loss_and_single_group_guard() -> None:
 
 
 def test_layer2_crossmodal_guards_constant_and_dead_neurons() -> None:
-    rng = np.random.default_rng(9)
     B, N = 50, 20
     y = np.arange(B) % 5
 
@@ -600,6 +599,7 @@ def test_round2_audit_regressions_scale_pr_late_groups_b0_buffers_and_toggles() 
 
 def test_round3_audit_regressions_unbiased_omega2_taxonomy_bfloat16_json_and_readonly() -> None:
     import json
+
     from bugscope.contracts import strip_private_keys
 
     rng = np.random.default_rng(2026)
@@ -734,6 +734,7 @@ def test_round3_audit_regressions_unbiased_omega2_taxonomy_bfloat16_json_and_rea
 
 def test_round4_fixes_universal_taps_analyzer_fx_schematics_and_baselines() -> None:
     import json
+
     from bugscope import (
         CaptureProvenance,
         InterventionResult,
@@ -1021,6 +1022,7 @@ def test_round4_fixes_universal_taps_analyzer_fx_schematics_and_baselines() -> N
 
 def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> None:
     import json
+
     from bugscope import (
         TapRecorder,
         analyze_callable_math_and_schematic,
@@ -1153,8 +1155,10 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     assert ad_cj.trace_batch(np.array([[1.0 + 0j, 1.0 + 0j]], dtype=np.complex64)).read_only_ok is True
 
     # Non-truncated object-array hashing & recursive strip_private_keys
-    a_big = np.zeros(5000, dtype=np.float64); a_big[2500] = 1.0
-    b_big = np.zeros(5000, dtype=np.float64); b_big[2500] = 2.0
+    a_big = np.zeros(5000, dtype=np.float64)
+    a_big[2500] = 1.0
+    b_big = np.zeros(5000, dtype=np.float64)
+    b_big[2500] = 2.0
     assert array_sha256(np.array([a_big], dtype=object)) != array_sha256(np.array([b_big], dtype=object))
     obj_clean = strip_private_keys({"arr": np.array([{"_priv": 1, "v": np.int64(7)}], dtype=object)})
     assert json.loads(json.dumps(obj_clean, allow_nan=False)) == {"arr": [{"v": 7}]}
@@ -1344,11 +1348,15 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     assert array_sha256(np.array(5.0)) != array_sha256(np.array([5.0]))
     arr_strided = np.arange(12, dtype=np.float64).reshape(3, 4)[:, ::2]
     assert array_sha256(arr_strided) == array_sha256(arr_strided.copy(order="C"))
-    o_0d = np.empty(1, dtype=object); o_0d[0] = np.array(5.0)
-    o_1d = np.empty(1, dtype=object); o_1d[0] = np.array([5.0])
+    o_0d = np.empty(1, dtype=object)
+    o_0d[0] = np.array(5.0)
+    o_1d = np.empty(1, dtype=object)
+    o_1d[0] = np.array([5.0])
     assert array_sha256(o_0d) != array_sha256(o_1d)
-    o_list = np.empty(1, dtype=object); o_list[0] = [1, 2]
-    o_tup = np.empty(1, dtype=object); o_tup[0] = (1, 2)
+    o_list = np.empty(1, dtype=object)
+    o_list[0] = [1, 2]
+    o_tup = np.empty(1, dtype=object)
+    o_tup[0] = (1, 2)
     assert array_sha256(o_list) != array_sha256(o_tup)
 
     # Collision-free canonical_config_digest
@@ -1437,6 +1445,7 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     #     bool PyTorch inputs, 0-D weight get_units, int8(-128)/complex64/1e308 reductions, aliased outputs,
     #     set/dataclass strict JSON & hashing, delimiter collision resistance, and NaN-key dict ordering!
     import warnings
+
     from bugscope.taps import _safe_diff_l2_norm, _safe_l2_and_rms
 
     # taps.py: 1e308 L2 overflow is NOT near_zero_input
@@ -1560,16 +1569,20 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
         tap("t_set", np.array([1.0]), metadata={"tags": {"b", "a"}, "cfg": _CfgWithArr(np.array([1.0]))})
     assert json.loads(json.dumps(rec_set.summary(), allow_nan=False))["records"][0]["metadata"]["tags"] == ["a", "b"]
 
-    oa1 = np.empty(1, dtype=object); oa1[0] = _CfgWithArr(arr_big1)
-    oa2 = np.empty(1, dtype=object); oa2[0] = _CfgWithArr(arr_big2)
+    oa1 = np.empty(1, dtype=object)
+    oa1[0] = _CfgWithArr(arr_big1)
+    oa2 = np.empty(1, dtype=object)
+    oa2[0] = _CfgWithArr(arr_big2)
     assert array_sha256(oa1) != array_sha256(oa2)
     assert canonical_config_digest(oa1) != canonical_config_digest(oa2)
 
     class _RawRepr:
         def __init__(self, s: str) -> None: self.s = s
         def __repr__(self) -> str: return self.s
-    od1 = np.empty(2, dtype=object); od1[0], od1[1] = _RawRepr("a;_RawRepr:b"), _RawRepr("c")
-    od2 = np.empty(2, dtype=object); od2[0], od2[1] = _RawRepr("a"), _RawRepr("b;_RawRepr:c")
+    od1 = np.empty(2, dtype=object)
+    od1[0], od1[1] = _RawRepr("a;_RawRepr:b"), _RawRepr("c")
+    od2 = np.empty(2, dtype=object)
+    od2[0], od2[1] = _RawRepr("a"), _RawRepr("b;_RawRepr:c")
     assert array_sha256(od1) != array_sha256(od2)
 
     n1, n2 = float("nan"), float("nan")
@@ -1578,8 +1591,8 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     # 12. R9 audit regressions: non-finite/non-numeric near_zero_input=None & power_ratio=None, _safe_rel_diff_norm
     #     denom_floor scaling, _scale_array float16 upcast, analyzer finfo.max x2_scale & boundary x_pert & peak-scaled
     #     rel_sens & 2D nested lists & AST MatMult/AnnAssign, pytorch subnormal neuron mean & np.complex128 loss_fn!
-    from bugscope.taps import _safe_rel_diff_norm, _scale_array
     from bugscope.analyzer import _to_flat_numeric
+    from bugscope.taps import _safe_rel_diff_norm, _scale_array
 
     for bad_in in (np.array([np.inf]), np.array([-np.inf]), np.array([np.nan]), np.array([np.inf + 0j]), np.array(["a", "b"])):
         c_bad = compare_boundary_tensors(bad_in, np.array([1.0]))
@@ -1759,8 +1772,8 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
 
     def _ast_sub_with_ret(x: np.ndarray, idx: int):
         buf = x.copy()
-        buf[opaque_idx_fn(idx)] = x[0]
-        with external_ctx(x) as ctx_v:
+        buf[opaque_idx_fn(idx)] = x[0]  # noqa: F821
+        with external_ctx(x) as ctx_v:  # noqa: F821
             y = ctx_v + buf
         return (tap("ret_y", y), y)
     ast_swr = analyze_callable_math_and_schematic(_ast_sub_with_ret)
@@ -1877,12 +1890,12 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
 
     # (h) AST fixes: RHS mutations, ast.Delete, *args/**kwargs input nodes, async for/with, ast.Expr math categories!
     async def _async_ast_fn(*args, **kwargs):
-        v = self_buf.pop()
-        del self_cache[0]
+        v = self_buf.pop()  # noqa: F821
+        del self_cache[0]  # noqa: F821
         tap("spec", np.fft.rfft(args[0]))
-        async with ext_async_ctx(kwargs) as ctx:
+        async with ext_async_ctx(kwargs) as ctx:  # noqa: F821
             async for chunk in ctx:
-                y = args[0] + ext_async_op(chunk) + v
+                y = args[0] + ext_async_op(chunk) + v  # noqa: F821
         return y
     ast_async = analyze_callable_math_and_schematic(_async_ast_fn)
     assert any(n.node_id == "in:args" for n in ast_async["schematic"].nodes)
@@ -1967,17 +1980,17 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     def _ast_r16_real(self, x, mode, tag_var):
         tap(tag_var, x)
         match mode:
-            case 1 if ext_guard(x):
+            case 1 if ext_guard(x):  # noqa: F821
                 y = np.sin(x)
             case _:
                 y = x * 2.0
         for self.idx in range(2):
-            with ext_ctx() as self.cur:
-                y = y + ext_inner(self.cur)
+            with ext_ctx() as self.cur:  # noqa: F821
+                y = y + ext_inner(self.cur)  # noqa: F821
         try:
             z = y
         except* ValueError:
-            z = y + ext_except_op(x)
+            z = y + ext_except_op(x)  # noqa: F821
         return z
 
     ast_r16 = analyze_callable_math_and_schematic(_ast_r16_real)
@@ -2054,13 +2067,13 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
 
     # (e) AST fixes: Assert, Raise, With optional_vars subscript expr, Try h.type expr, comprehension target, multi-lambda!
     def _ast_r17_stmts(self, x):
-        assert ext_assert_fn(x) and self.buf.pop() > 0
-        with ext_ctx_r17() as self.tbl[ext_idx_r17(x)]:
+        assert ext_assert_fn(x) and self.buf.pop() > 0  # noqa: F821
+        with ext_ctx_r17() as self.tbl[ext_idx_r17(x)]:  # noqa: F821
             vals = [self.loop_i for self.loop_i in range(2)]
         try:
             if len(vals) < 0:
-                raise ext_raise_fn(x)
-        except ext_exc_factory():
+                raise ext_raise_fn(x)  # noqa: F821
+        except ext_exc_factory():  # noqa: F821
             return x
         return x * 2.0
     ast_r17 = analyze_callable_math_and_schematic(_ast_r17_stmts)
@@ -2207,7 +2220,12 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
 
     # 24. R21 audit regressions: zero RuntimeWarning under np.errstate(all="warn") in taps.py & analyzer.py helpers!
     from bugscope.analyzer import _factored_diff_l2
-    from bugscope.taps import _component_peak, _safe_diff_l2_norm, _safe_rel_diff_norm, compare_boundary_tensors
+    from bugscope.taps import (
+        _component_peak,
+        _safe_diff_l2_norm,
+        _safe_rel_diff_norm,
+        compare_boundary_tensors,
+    )
     with np.errstate(all="warn"):
         with warnings.catch_warnings(record=True) as w_r21:
             warnings.simplefilter("always", RuntimeWarning)
@@ -2353,12 +2371,15 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     # 28. R25 regressions: frexp/ldexp factored ratio (no spurious intermediate overflow/underflow),
     #     float64 mean_power non-zero underflow -> None, and 1-element complex fallback off |Re|==|Im| diagonal!
     va_ov = np.full(10000, 1e-10, dtype=np.float64)
-    vb_ov = va_ov.copy(); vb_ov[0] = 1e300
+    vb_ov = va_ov.copy()
+    vb_ov[0] = 1e300
     rc_ov = compare_boundary_tensors(va_ov, vb_ov)["rel_l2_change"]
     assert rc_ov is not None and abs(rc_ov - 1e308) / 1e308 < 1e-12
 
-    va_uf = np.zeros(10001, dtype=np.float64); va_uf[0] = 1e200
-    vb_uf = va_uf.copy(); vb_uf[1:] = 1e-124
+    va_uf = np.zeros(10001, dtype=np.float64)
+    va_uf[0] = 1e200
+    vb_uf = va_uf.copy()
+    vb_uf[1:] = 1e-124
     rd_uf = _safe_rel_diff_norm(va_uf, vb_uf)
     rc_uf = compare_boundary_tensors(va_uf, vb_uf)["rel_l2_change"]
     assert abs(rd_uf - 1e-322) / 1e-322 < 1e-2 and abs(rc_uf - 1e-322) / 1e-322 < 1e-2

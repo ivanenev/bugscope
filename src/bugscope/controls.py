@@ -22,8 +22,6 @@ inventing one would fabricate signal.
 
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 
 __all__ = ["scramble_phase", "magnitude_only", "global_rotate"]

@@ -11,8 +11,8 @@ Read-only guarantees:
 
 from __future__ import annotations
 
-from collections import OrderedDict
 import hashlib
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np

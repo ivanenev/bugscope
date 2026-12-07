@@ -1,0 +1,22 @@
+# CodeRabbit configuration for BugScope
+language: en-US
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src/bugscope/**"
+      instructions: |
+        Verify strict read-only physical invariants (dS == 0.0, sd == 0.0), zero external model-repo imports,
+        strict RFC-8259 JSON compliance (no NaN/Inf), and defensive copying of mutable tensors/arrays.
+    - path: "tests/**"
+      instructions: |
+        Ensure tests execute genuine computation without mocking away core invariants.
+chat:
+  auto_reply: true

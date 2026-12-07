@@ -10,3 +10,4 @@ dist/
 build/
 *.html
 !docs/*.html
+examples/out/

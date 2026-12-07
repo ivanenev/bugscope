@@ -16,7 +16,7 @@ WHAT IT COMPOSES
 * **signal** → `render_long_capture` per modality (magnitude + phase over time, optional video)
 * **encoder / decoder / network / training** → `run_oscilloscope` when a `network` adapter and
   `SignalBatch`es are supplied; every scalar it returns is flattened into the metrics panel
-* **receptive units / compartments** → `analyze_compartment_resonance` over the frozen kernels `K_m`
+* **receptive units / templates** → `analyze_compartment_resonance` over frozen unit kernels `(M, D, L_w)`
 * **partial resonance** → `audit_partial_resonance` over any activation tensor
 * **path / kernel geometry** → `audit_geometry_permutation`, when a `forward_fn` is given
 * **bundle** → one offline HTML workbench plus one strict-JSON numbers file
@@ -232,7 +232,7 @@ def observe(
     learning_snapshots, cross_modal_pairs
         Forwarded to `run_oscilloscope` when supplied.
     kernels
-        Frozen compartment kernels `K_m`, shape `(M, D, L_w)` or `(D, L_w)` → resonance profile.
+        Frozen receptive-unit kernels, shape `(M, D, L_w)` or `(D, L_w)` → resonance profile.
     activations
         Any activation tensor with samples on the first axis → partial-resonance audit.
     forward_fn

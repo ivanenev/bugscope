@@ -99,8 +99,8 @@ from my_model.adapters import CustomNetworkAdapter, capture_learning_snapshot
 net_adapter = CustomNetworkAdapter(
     model,
     name="my_network",
-    unit_stage="comp_competed",   # compartment-level tap
-    neuron_stage="x_coupled",     # parent-neuron tap
+    unit_stage="unit_activations",   # receptive-unit tap
+    neuron_stage="layer_output",     # output-unit tap
 )
 ```
 

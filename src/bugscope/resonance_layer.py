@@ -9,7 +9,7 @@ accessibility. It has **no** instrument for three properties that matter for a r
    binary (``r == 0`` or ``r >= saturation``). ``audit_threshold_clipping`` reports active-vs-extinct
    and ``always_clipped_unit_frac``; it does not report the shape *between* the ends.
 2. **Kernel / compartment resonance** — a per-compartment resonance profile (peak frequency, bandwidth, Q)
-   derived from the frozen kernel ``K_m``. ``capture_packet_atlas`` reports a response distribution
+   derived from frozen unit kernels ``(M, D, L_w)``. ``capture_packet_atlas`` reports a response distribution
    across packets, not a resonance curve across frequency.
 3. **Geometry** — whether the 2-D ``(D x L_w)`` motif structure is causally load-bearing. The
    architecture schematic explicitly declares itself non-geometric (``SCHEMATIC_NON_GEOMETRIC_NOTE``),
@@ -207,7 +207,7 @@ def analyze_compartment_resonance(
     n_fft: Optional[int] = None,
     min_len_warn: int = 16,
 ) -> Dict[str, Any]:
-    """Per-compartment resonance profile from frozen kernels ``K_m``.
+    """Per-unit resonance profile from frozen receptive-unit kernels ``(M, D, L_w)``.
 
     Accepts ``(M, D, L_w)`` or ``(D, L_w)`` (single compartment) complex or real kernels. The time
     axis is the LAST axis. For each compartment the channel-summed power spectrum

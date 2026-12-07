@@ -301,7 +301,7 @@ def render_packet_atlas(
                 ax_k.set_title(f"{uinfo['name']} (no 2D template)\nact={uinfo['activation']:.3f}")
             ax_k.set_xlabel("Time t")
             if col == 0:
-                ax_k.set_ylabel("Channel d (|K_m| overlay)")
+                ax_k.set_ylabel("Channel d (|template| overlay)")
 
             ax_z = fig.add_subplot(gs[2, col])
             scan = uinfo.get("scan_trace")

@@ -16,7 +16,7 @@ WHAT IT COMPOSES
 * **signal** → `render_long_capture` per modality (magnitude + phase over time, optional video)
 * **encoder / decoder / network / training** → `run_oscilloscope` when a `network` adapter and
   `SignalBatch`es are supplied; every scalar it returns is flattened into the metrics panel
-* **receptive units / compartments** → `analyze_compartment_resonance` over the frozen kernels `K_m`
+* **receptive units / templates** → `analyze_compartment_resonance` over frozen unit kernels `(M, D, L_w)`
 * **partial resonance** → `audit_partial_resonance` over any activation tensor
 * **path / kernel geometry** → `audit_geometry_permutation`, when a `forward_fn` is given
 * **bundle** → one offline HTML workbench plus one strict-JSON numbers file
@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Union
 
 import numpy as np
 
+from .boundary_codec_layer import audit_boundary_codec
 from .capture_layer import render_long_capture
 from .relay_layer import audit_multihop_wave_relay
 from .resonance_layer import (
@@ -41,6 +42,7 @@ from .resonance_layer import (
     audit_geometry_permutation,
     audit_partial_resonance,
 )
+from .selection_layer import audit_selection_funnel
 from .suite import run_oscilloscope
 from .workbench import build_workbench_bundle, save_workbench_html
 
@@ -56,6 +58,8 @@ class Observation:
     resonance: Dict[str, Any] = field(default_factory=dict)
     oscilloscope: Optional[Dict[str, Any]] = None
     relay_alignment: Optional[Dict[str, Any]] = None
+    selection_funnel: Optional[Dict[str, Any]] = None
+    boundary_codec: Optional[Dict[str, Any]] = None
 
     def __getitem__(self, key: str) -> Any:
         return self.paths[key]
@@ -203,6 +207,8 @@ def observe(
     relay_max_lag: Optional[int] = None,
     relay_min_overlap: Optional[int] = None,
     relay_support_mask: Optional[np.ndarray] = None,
+    selection_funnel: Optional[Mapping[str, Any]] = None,
+    boundary_codec: Optional[Mapping[str, Any]] = None,
     metrics: Optional[Mapping[str, Any]] = None,
     out_dir: Union[str, Path] = "bugscope_out",
     name: str = "oscilloscope",
@@ -232,7 +238,7 @@ def observe(
     learning_snapshots, cross_modal_pairs
         Forwarded to `run_oscilloscope` when supplied.
     kernels
-        Frozen compartment kernels `K_m`, shape `(M, D, L_w)` or `(D, L_w)` → resonance profile.
+        Frozen receptive-unit kernels, shape `(M, D, L_w)` or `(D, L_w)` → resonance profile.
     activations
         Any activation tensor with samples on the first axis → partial-resonance audit.
     forward_fn
@@ -243,6 +249,14 @@ def observe(
         truncation, and additive lag-closure audit (`audit_multihop_wave_relay`).
     relay_max_lag, relay_min_overlap, relay_support_mask
         Optional lag-window and support-mask settings forwarded to `audit_multihop_wave_relay`.
+    selection_funnel
+        Optional precomputed `audit_selection_funnel(...)` result OR kwargs mapping
+        (`{"funnel_counts": ..., "memory_snapshots": ..., "scores": ..., "null_funnel_counts": ..., "null_scores": ...}`)
+        for working-memory & hypothesis-selection funnel inspection.
+    boundary_codec
+        Optional precomputed `audit_boundary_codec(...)` result OR kwargs mapping
+        (`{"s_real": ..., "s_roundtrip": ..., "s_predicted": ..., "internal_code": ...}`)
+        for Encoder <-> Network <-> Decoder boundary reconstruction and code-compression inspection.
     metrics
         Extra `{label: value}` numbers to display (encoder/decoder losses, accuracies, timings).
     out_dir, name
@@ -284,10 +298,14 @@ def observe(
             "activations": (list(np.shape(activations)) if activations is not None else None),
             "forward_fn": forward_fn is not None,
             "relay_hops": relay_hop_names,
+            "selection_funnel": selection_funnel is not None,
+            "boundary_codec": boundary_codec is not None,
         },
         "resonance": {},
         "captures": {},
         "relay_alignment": None,
+        "selection_funnel": None,
+        "boundary_codec": None,
         "metrics": dict(metrics) if metrics else {},
     }
 
@@ -322,6 +340,24 @@ def observe(
             support_mask=relay_support_mask,
         )
         numbers["relay_alignment"] = relay_alignment
+
+    # ---------------- 2c. working-memory & selection funnel ----------------
+    selection_funnel_out: Optional[Dict[str, Any]] = None
+    if selection_funnel is not None:
+        if selection_funnel.get("kind") == "bugscope_selection_funnel_audit":
+            selection_funnel_out = dict(selection_funnel)
+        else:
+            selection_funnel_out = audit_selection_funnel(**dict(selection_funnel))
+        numbers["selection_funnel"] = selection_funnel_out
+
+    # ---------------- 2d. encoder <-> network <-> decoder boundary codec ----------------
+    boundary_codec_out: Optional[Dict[str, Any]] = None
+    if boundary_codec is not None:
+        if boundary_codec.get("kind") == "bugscope_boundary_codec_audit":
+            boundary_codec_out = dict(boundary_codec)
+        else:
+            boundary_codec_out = audit_boundary_codec(**dict(boundary_codec))
+        numbers["boundary_codec"] = boundary_codec_out
 
     # ---------------- 3. network / encoder / learning layers ----------------
     oscilloscope: Optional[Dict[str, Any]] = None
@@ -363,6 +399,20 @@ def observe(
                 "rows": _flatten_scalars(relay_alignment.get("overall_summary", {})),
             }
         )
+    if selection_funnel_out is not None:
+        metric_groups.append(
+            {
+                "title": "selection funnel",
+                "rows": _flatten_scalars(selection_funnel_out.get("summary", {})),
+            }
+        )
+    if boundary_codec_out is not None:
+        metric_groups.append(
+            {
+                "title": "boundary codec",
+                "rows": _flatten_scalars(boundary_codec_out.get("summary", {})),
+            }
+        )
     if oscilloscope is None:
         metric_groups.append({"title": "omitted layers", "rows": [[
             "oscilloscope", numbers["oscilloscope_omitted_because"]]]})
@@ -373,6 +423,8 @@ def observe(
     bundle = build_workbench_bundle(
         title=title or f"{name} — bugscope",
         relay_alignment=relay_alignment,
+        selection_funnel=selection_funnel_out,
+        boundary_codec=boundary_codec_out,
         captures={"items": capture_items} if capture_items else None,
         metrics={"groups": metric_groups} if metric_groups else None,
         metadata={
@@ -405,6 +457,8 @@ def observe(
         resonance=numbers.get("resonance", {}),
         oscilloscope=oscilloscope,
         relay_alignment=relay_alignment,
+        selection_funnel=selection_funnel_out,
+        boundary_codec=boundary_codec_out,
     )
 
 

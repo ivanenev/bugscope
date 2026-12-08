@@ -74,7 +74,7 @@ def _selectivity_index(class_means: np.ndarray) -> np.ndarray:
 
 
 def _summarize_unit_receptive_fields(units: Sequence[ReceptiveUnit]) -> Dict[str, Any]:
-    """Summarize geometric properties of receptive-unit templates (e.g. compartment kernels `K_m`)."""
+    """Summarize geometric properties of receptive-unit templates (e.g. `(D, L_w)` unit kernels)."""
     M = len(units)
     if M == 0:
         return {"num_units": 0, "has_templates": False}

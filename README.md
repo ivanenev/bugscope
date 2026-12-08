@@ -98,6 +98,8 @@ print("Strict JSON    :", obs.paths["numbers_json"])
 | **Layer 3: Learning** (`bugscope.learning_layer`) | `inspect_learning_trajectory` — ID-keyed drift, update locality, template crowding, deadening/saturation/distinction-loss flags. |
 | **RF / DSP & MSO** (`frequency_layer`, `mso_layer`) | `measure_vna_bode`, `measure_broadband_coherence`, `measure_thd_sfdr`, `compute_spectral_waterfall`, `extract_mso_digital_lanes`, `probe_precision_diff`, `probe_step_refinement`. |
 | **Multi-Hop Relay Alignment** (`bugscope.relay_layer`) | `probe_complex_lag_alignment`, `audit_multihop_wave_relay` — cross-hop complex lag-correlation (`re_overlap`, `abs_overlap`, `re_full`), stub-truncation vs. full-window alignment, global phase rotation vs. internal phase scrambling, per-channel lag dispersion, out-of-support leakage, and additive lag closure. |
+| **Selection Funnel & Working Memory** (`bugscope.selection_layer`) | `audit_selection_funnel` — bounded volatile memory occupancy (`used_bytes` vs. cap, slots, active candidates), exact funnel attrition (`generated → trimmed / evicted_cap / expired_ttl / deferred → evaluated → rejected / committed`), accounting conservation, starvation flags, and Observed-vs-Null score separation (AUROC & Cohen's *d*). |
+| **Boundary Codec Audit** (`bugscope.boundary_codec_layer`) | `audit_boundary_codec` — side-by-side `S_real` vs. round-trip `D(z_self)` vs. predicted `D(z_pred)` complex/magnitude L2, exact magnitude-vs-phase error share, Low/Mid/High & Top-K per-band error distribution, and dense/active code compression ratio. |
 | **Adapters** (`bugscope.adapters`) | `PyTorchEncoderAdapter`, `PyTorchNetworkAdapter`, `analyze_pytorch_schematic`, `capture_pytorch_gradients`. |
 
 For full instrument documentation, contracts, and API reference, see [`MANUAL.md`](MANUAL.md).
@@ -110,7 +112,7 @@ For full instrument documentation, contracts, and API reference, see [`MANUAL.md
 pytest -q
 ```
 
-All `132` tests verify read-only physical invariants (`dS == 0.0`, `sd == 0.0`), strict RFC-8259 JSON serialization, zero external repo coupling, and end-to-end rendering.
+All `143` tests verify read-only physical invariants (`dS == 0.0`, `sd == 0.0`), strict RFC-8259 JSON serialization, zero external repo coupling, and end-to-end rendering.
 
 ## License
 

@@ -30,7 +30,7 @@ dependencies = [
 [project.optional-dependencies]
 torch = ["torch>=2.0"]
 extras = ["imageio>=2.31", "networkx>=3.0"]
-dev = ["pytest>=7.0", "ruff>=0.6"]
+dev = ["pytest>=7.0", "ruff>=0.6", "imageio>=2.31", "networkx>=3.0"]
 
 [project.urls]
 Homepage = "https://github.com/ivanenev/bugscope"

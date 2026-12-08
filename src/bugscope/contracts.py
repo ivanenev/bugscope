@@ -566,7 +566,7 @@ class EncoderTrace:
 class ReceptiveUnit:
     """Generic view of one receptive unit (compartment, filter, head, channel).
 
-    Works identically for multi-channel receptive compartments (complex `(D, Lw)` kernel `K_m` + support mask)
+    Works identically for multi-channel receptive units (complex `(D, Lw)` template + support mask)
     and conventional neural filters (Conv/Linear weights).
     """
 

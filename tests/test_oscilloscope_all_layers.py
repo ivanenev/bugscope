@@ -1976,7 +1976,7 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
         with pytest.raises(ValueError, match="perturbation_rel_eps"):
             probe_empirical_math_properties(lambda z: z, np.array([1.0]), perturbation_rel_eps=bad_eps)
 
-    # (g) AST: match/case, try/except* (TryStar), nested for/with target mutations, dynamic tap(), inline lambda on def line!
+    # (g) AST: match/case, try/except & try/except* (TryStar on Python >= 3.11), nested for/with target mutations, dynamic tap(), inline lambda on def line!
     def _ast_r16_real(self, x, mode, tag_var):
         tap(tag_var, x)
         match mode:
@@ -1989,7 +1989,7 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
                 y = y + ext_inner(self.cur)  # noqa: F821
         try:
             z = y
-        except* ValueError:
+        except ValueError:
             z = y + ext_except_op(x)  # noqa: F821
         return z
 
@@ -2000,6 +2000,30 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     assert "ext_inner" in ast_r16["opaque_calls"]
     assert "ext_except_op" in ast_r16["opaque_calls"]
     assert "self.idx" in ast_r16["state_mutations"] and "self.cur" in ast_r16["state_mutations"]
+
+    import sys as _sys
+
+    if _sys.version_info >= (3, 11):
+        import importlib.util as _ilu
+        import tempfile as _tf
+
+        with _tf.TemporaryDirectory() as _td:
+            _p_star = Path(_td) / "_trystar_probe.py"
+            _p_star.write_text(
+                "def _trystar_fn(x):\n"
+                "    try:\n"
+                "        z = x\n"
+                "    except* ValueError:\n"
+                "        z = x + ext_except_star_op(x)\n"
+                "    return z\n",
+                encoding="utf-8",
+            )
+            _spec = _ilu.spec_from_file_location("_trystar_probe", str(_p_star))
+            assert _spec is not None and _spec.loader is not None
+            _mod = _ilu.module_from_spec(_spec)
+            _spec.loader.exec_module(_mod)
+            ast_star = analyze_callable_math_and_schematic(_mod._trystar_fn)
+            assert "ext_except_star_op" in ast_star["opaque_calls"]
 
     import inspect as _inspect
     def _outer_with_cb(x, cb=lambda z: np.sin(z)):
@@ -2083,11 +2107,12 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     assert "self.loop_i" in ast_r17["state_mutations"]
     assert ast_r17["schematic"].graph_completeness == "hybrid"
 
-    f_sin_l, f_fft_l = lambda x: np.sin(x), lambda x: np.fft.fft(x)
-    ast_sin_l = analyze_callable_math_and_schematic(f_sin_l, name="f_sin_l")
-    ast_fft_l = analyze_callable_math_and_schematic(f_fft_l, name="f_fft_l")
-    assert "nonlinearity_gating" in ast_sin_l["math_op_counts"] and "spectral_complex" not in ast_sin_l["math_op_counts"]
-    assert "spectral_complex" in ast_fft_l["math_op_counts"] and "nonlinearity_gating" not in ast_fft_l["math_op_counts"]
+    if _sys.version_info >= (3, 11):
+        f_sin_l, f_fft_l = lambda x: np.sin(x), lambda x: np.fft.fft(x)
+        ast_sin_l = analyze_callable_math_and_schematic(f_sin_l, name="f_sin_l")
+        ast_fft_l = analyze_callable_math_and_schematic(f_fft_l, name="f_fft_l")
+        assert "nonlinearity_gating" in ast_sin_l["math_op_counts"] and "spectral_complex" not in ast_sin_l["math_op_counts"]
+        assert "spectral_complex" in ast_fft_l["math_op_counts"] and "nonlinearity_gating" not in ast_fft_l["math_op_counts"]
 
     # 21. R18 audit regressions: scale-matched x2_scale for ReLU/abs at tiny scales, top-level 0-indent
     #     multi-lambda & nested lambda disambiguation, non-callable target.module fallback, zero underflow warnings!
@@ -2098,17 +2123,19 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     assert probe_empirical_math_properties(lambda z: np.abs(z), np.array([1e-315], dtype=np.float64), seed=0)["is_empirically_affine"] is False
 
     import linecache
-    src_tl = "f1, f2 = lambda x: np.sin(x), lambda x: np.fft.fft(x)\nouter = lambda x: (lambda y: np.fft.fft(y))(np.sin(x))\n"
-    fn_tl = "<test_r18_top_level_lambdas>"
-    linecache.cache[fn_tl] = (len(src_tl), None, src_tl.splitlines(keepends=True), fn_tl)
-    ns_tl: Dict[str, Any] = {"np": np}
-    exec(compile(src_tl, fn_tl, "exec"), ns_tl)
-    r_tl1 = analyze_callable_math_and_schematic(ns_tl["f1"], name="f1")
-    r_tl2 = analyze_callable_math_and_schematic(ns_tl["f2"], name="f2")
-    r_tl_out = analyze_callable_math_and_schematic(ns_tl["outer"], name="outer")
-    assert r_tl1["source_available"] is True and "nonlinearity_gating" in r_tl1["math_op_counts"] and "spectral_complex" not in r_tl1["math_op_counts"]
-    assert r_tl2["source_available"] is True and "spectral_complex" in r_tl2["math_op_counts"] and "nonlinearity_gating" not in r_tl2["math_op_counts"]
-    assert r_tl_out["source_available"] is True and "nonlinearity_gating" in r_tl_out["math_op_counts"] and "spectral_complex" in r_tl_out["math_op_counts"]
+
+    if _sys.version_info >= (3, 11):
+        src_tl = "f1, f2 = lambda x: np.sin(x), lambda x: np.fft.fft(x)\nouter = lambda x: (lambda y: np.fft.fft(y))(np.sin(x))\n"
+        fn_tl = "<test_r18_top_level_lambdas>"
+        linecache.cache[fn_tl] = (len(src_tl), None, src_tl.splitlines(keepends=True), fn_tl)
+        ns_tl: Dict[str, Any] = {"np": np}
+        exec(compile(src_tl, fn_tl, "exec"), ns_tl)
+        r_tl1 = analyze_callable_math_and_schematic(ns_tl["f1"], name="f1")
+        r_tl2 = analyze_callable_math_and_schematic(ns_tl["f2"], name="f2")
+        r_tl_out = analyze_callable_math_and_schematic(ns_tl["outer"], name="outer")
+        assert r_tl1["source_available"] is True and "nonlinearity_gating" in r_tl1["math_op_counts"] and "spectral_complex" not in r_tl1["math_op_counts"]
+        assert r_tl2["source_available"] is True and "spectral_complex" in r_tl2["math_op_counts"] and "nonlinearity_gating" not in r_tl2["math_op_counts"]
+        assert r_tl_out["source_available"] is True and "nonlinearity_gating" in r_tl_out["math_op_counts"] and "spectral_complex" in r_tl_out["math_op_counts"]
 
     class _AdapterWithNoneModule:
         module = None
@@ -2126,17 +2153,18 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
 
     # 22. R19 audit regressions: curried nested lambdas, subnormal relu/abs/relu+1/abs+1 across dtypes,
     #     mixed longdouble/float64 determinism, ternary ast.IfExp branch counts, wide-range zero warnings, rectangular big-int!
-    src_cur = "cur_out = lambda x: lambda y: y + 1\nf_cur = lambda x: (lambda y: np.sin(x) + y)\n"
-    fn_cur = "<test_r19_curried_lambdas>"
-    linecache.cache[fn_cur] = (len(src_cur), None, src_cur.splitlines(keepends=True), fn_cur)
-    ns_cur: Dict[str, Any] = {"np": np}
-    exec(compile(src_cur, fn_cur, "exec"), ns_cur)
-    a_co = analyze_callable_math_and_schematic(ns_cur["cur_out"], name="cur_out")
-    a_ci = analyze_callable_math_and_schematic(ns_cur["cur_out"](0), name="cur_in")
-    a_fo = analyze_callable_math_and_schematic(ns_cur["f_cur"], name="f_cur")
-    assert [n.node_id for n in a_co["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
-    assert [n.node_id for n in a_ci["schematic"].nodes if n.op_kind == "input"] == ["in:y"]
-    assert [n.node_id for n in a_fo["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
+    if _sys.version_info >= (3, 11):
+        src_cur = "cur_out = lambda x: lambda y: y + 1\nf_cur = lambda x: (lambda y: np.sin(x) + y)\n"
+        fn_cur = "<test_r19_curried_lambdas>"
+        linecache.cache[fn_cur] = (len(src_cur), None, src_cur.splitlines(keepends=True), fn_cur)
+        ns_cur: Dict[str, Any] = {"np": np}
+        exec(compile(src_cur, fn_cur, "exec"), ns_cur)
+        a_co = analyze_callable_math_and_schematic(ns_cur["cur_out"], name="cur_out")
+        a_ci = analyze_callable_math_and_schematic(ns_cur["cur_out"](0), name="cur_in")
+        a_fo = analyze_callable_math_and_schematic(ns_cur["f_cur"], name="f_cur")
+        assert [n.node_id for n in a_co["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
+        assert [n.node_id for n in a_ci["schematic"].nodes if n.op_kind == "input"] == ["in:y"]
+        assert [n.node_id for n in a_fo["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
 
     for x_sn in (
         np.full((4,), 5e-324, dtype=np.float64),

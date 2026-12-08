@@ -27,6 +27,8 @@ _SECTION_KEYS = (
     "spectral_waterfall",
     "mso_lanes",
     "relay_alignment",
+    "selection_funnel",
+    "boundary_codec",
     "architecture_analysis",
     "precision_diff",
     "step_refinement",
@@ -59,6 +61,8 @@ def build_workbench_bundle(
     spectral_waterfall: Optional[Mapping[str, Any]] = None,
     mso_lanes: Optional[Mapping[str, Any]] = None,
     relay_alignment: Optional[Mapping[str, Any]] = None,
+    selection_funnel: Optional[Mapping[str, Any]] = None,
+    boundary_codec: Optional[Mapping[str, Any]] = None,
     architecture_analysis: Optional[Mapping[str, Any]] = None,
     precision_diff: Optional[Mapping[str, Any]] = None,
     step_refinement: Optional[Mapping[str, Any]] = None,
@@ -75,6 +79,8 @@ def build_workbench_bundle(
         "spectral_waterfall": _normalize_section(spectral_waterfall) if spectral_waterfall is not None else None,
         "mso_lanes": _normalize_section(mso_lanes) if mso_lanes is not None else None,
         "relay_alignment": _normalize_section(relay_alignment) if relay_alignment is not None else None,
+        "selection_funnel": _normalize_section(selection_funnel) if selection_funnel is not None else None,
+        "boundary_codec": _normalize_section(boundary_codec) if boundary_codec is not None else None,
         "architecture_analysis": _normalize_section(architecture_analysis) if architecture_analysis is not None else None,
         "precision_diff": _normalize_section(precision_diff) if precision_diff is not None else None,
         "step_refinement": _normalize_section(step_refinement) if step_refinement is not None else None,
@@ -129,6 +135,8 @@ def render_workbench_html(
             spectral_waterfall=bundle.get("spectral_waterfall"),
             mso_lanes=bundle.get("mso_lanes"),
             relay_alignment=bundle.get("relay_alignment"),
+            selection_funnel=bundle.get("selection_funnel"),
+            boundary_codec=bundle.get("boundary_codec"),
             architecture_analysis=bundle.get("architecture_analysis"),
             precision_diff=bundle.get("precision_diff"),
             step_refinement=bundle.get("step_refinement"),
@@ -1064,6 +1072,178 @@ canvas.waterfall {{
     return card;
   }}
 
+  function renderSelectionFunnel(data) {{
+    const card = el("section", {{ className: "card", "data-section": "selection_funnel" }});
+    card.appendChild(el("h2", {{ textContent: "Working-Memory & Hypothesis-Selection Funnel" }}));
+    const s = data.summary || {{}};
+    const fn = data.funnel || {{}};
+    card.appendChild(el("div", {{ className: "kpi-row" }}, [
+      kpi("Generated", fmt(s.generated, 0)),
+      kpi("Evaluated", fmt(s.evaluated, 0)),
+      kpi("Committed", fmt(s.committed, 0)),
+      kpi("Pre-Eval Drop", s.pre_eval_drop_frac !== null && s.pre_eval_drop_frac !== undefined ? fmt(s.pre_eval_drop_frac * 100, 2) + "%" : "null"),
+      kpi("Starvation", fmt(s.starvation_detected)),
+      kpi("Bottleneck", fmt(s.dominant_bottleneck)),
+      kpi("Max Byte Util", s.memory_max_byte_utilization !== null && s.memory_max_byte_utilization !== undefined ? fmt(s.memory_max_byte_utilization * 100, 1) + "%" : "null"),
+      kpi("Null Zero Commits", fmt(s.null_clean_zero_commits))
+    ]));
+
+    // Horizontal SVG funnel bar chart
+    const stages = Array.isArray(fn.stages) ? fn.stages : [];
+    if (stages.length > 0) {{
+      const W = 680, rowH = 22, padL = 110, padR = 95, padT = 16, padB = 12;
+      const H = padT + stages.length * rowH + padB;
+      const svg = svgEl("svg", {{ class: "plot", viewBox: "0 0 " + W + " " + H }});
+      let maxCnt = 1;
+      for (const st of stages) if (st.count > maxCnt) maxCnt = st.count;
+      const barW = W - padL - padR;
+      const dropSet = new Set(["trimmed", "evicted_cap", "expired_ttl", "deferred", "rejected"]);
+      stages.forEach((st, idx) => {{
+        const y = padT + idx * rowH;
+        const lbl = svgEl("text", {{ x: padL - 8, y: y + 13, fill: "#8ea0be", "font-size": 10, "font-family": "monospace", "text-anchor": "end" }});
+        lbl.textContent = String(st.stage);
+        svg.appendChild(lbl);
+        const w = maxCnt > 0 ? Math.max(0, (st.count / maxCnt) * barW) : 0;
+        const fill = st.stage === "committed" ? "#34d399" : (dropSet.has(st.stage) ? "#f87171" : "#38bdf8");
+        svg.appendChild(svgEl("rect", {{ x: padL, y: y + 3, width: w.toFixed(1), height: 14, rx: 3, fill: fill }}));
+        const pct = st.frac_of_generated !== null && st.frac_of_generated !== undefined ? (" (" + (st.frac_of_generated * 100).toFixed(2) + "%)") : "";
+        const val = svgEl("text", {{ x: padL + w + 6, y: y + 13, fill: "#e6edf7", "font-size": 10, "font-family": "monospace" }});
+        val.textContent = String(st.count) + pct;
+        svg.appendChild(val);
+      }});
+      card.appendChild(svg);
+    }}
+
+    // Memory occupancy trace if supplied
+    const mem = data.memory;
+    if (mem && mem.series && Array.isArray(mem.series.steps) && mem.series.steps.length > 0) {{
+      card.appendChild(el("h3", {{ textContent: "Volatile Memory Byte Utilization (cap_exceeded=" + fmt(mem.cap_exceeded_count, 0) + ", sat_frac=" + fmt(mem.frac_steps_cap_saturated, 3) + ")" }}));
+      card.appendChild(lineChartSVG(mem.series.steps, mem.series.byte_utilization || [], {{
+        title: "used_bytes / cap_bytes vs step",
+        color: "#fbbf24"
+      }}));
+    }}
+
+    // Per-direction Observed vs Null score table
+    const sc = data.scores;
+    if (sc && sc.observed_vs_null) {{
+      const rows = [];
+      for (const [grp, mmap] of Object.entries(sc.observed_vs_null)) {{
+        for (const [met, st] of Object.entries(mmap || {{}})) {{
+          rows.push([grp, met, fmt(st.obs_mean, 4), fmt(st.null_mean, 4), fmt(st.mean_delta, 4), fmt(st.cohens_d, 3), fmt(st.auroc_obs_gt_null, 4)]);
+        }}
+      }}
+      if (rows.length > 0) {{
+        card.appendChild(el("h3", {{ textContent: "Observed vs. Null Score Separation" }}));
+        card.appendChild(el("table", null, [
+          el("thead", null, [el("tr", null, [
+            el("th", {{ textContent: "Group" }}),
+            el("th", {{ textContent: "Metric" }}),
+            el("th", {{ textContent: "Obs Mean" }}),
+            el("th", {{ textContent: "Null Mean" }}),
+            el("th", {{ textContent: "Delta" }}),
+            el("th", {{ textContent: "Cohen d" }}),
+            el("th", {{ textContent: "AUROC" }})
+          ])]),
+          el("tbody", null, rows.map(r => el("tr", null, r.map(c => el("td", {{ textContent: c }})))))
+        ]));
+      }}
+    }}
+    return card;
+  }}
+
+  function renderBoundaryCodec(data) {{
+    const card = el("section", {{ className: "card", "data-section": "boundary_codec" }});
+    card.appendChild(el("h2", {{ textContent: "Encoder <-> Network <-> Decoder Boundary Codec Audit" }}));
+    const s = data.summary || {{}};
+    card.appendChild(el("div", {{ className: "kpi-row" }}, [
+      kpi("RT Complex L2", fmt(s.roundtrip_complex_l2_rel, 4)),
+      kpi("RT Mag L2", fmt(s.roundtrip_mag_l2_rel, 4)),
+      kpi("RT Phase Share", fmt(s.roundtrip_phase_error_share, 3)),
+      kpi("Pred Complex L2", fmt(s.predicted_complex_l2_rel, 4)),
+      kpi("Pred Mag L2", fmt(s.predicted_mag_l2_rel, 4)),
+      kpi("Pred SNR Loss (dB)", fmt(s.predicted_snr_loss_db, 2)),
+      kpi("Dense Comp", s.dense_compression_ratio !== null && s.dense_compression_ratio !== undefined ? fmt(s.dense_compression_ratio, 2) + "x" : "null"),
+      kpi("Active Comp", s.active_compression_ratio !== null && s.active_compression_ratio !== undefined ? fmt(s.active_compression_ratio, 2) + "x" : "null"),
+      kpi("Read-Only", fmt(data.read_only_ok))
+    ]));
+
+    // Low / Mid / High band-group table
+    const rt = data.roundtrip || {{}};
+    const pr = data.predicted || null;
+    const bgNames = Object.keys(rt.band_groups || {{}});
+    if (bgNames.length > 0) {{
+      card.appendChild(el("h3", {{ textContent: "Per-Region Band Error (Round-Trip vs. Predicted)" }}));
+      card.appendChild(el("table", null, [
+        el("thead", null, [el("tr", null, [
+          el("th", {{ textContent: "Region" }}),
+          el("th", {{ textContent: "Bands" }}),
+          el("th", {{ textContent: "Signal Share" }}),
+          el("th", {{ textContent: "RT Complex L2" }}),
+          el("th", {{ textContent: "RT Mag L2" }}),
+          el("th", {{ textContent: "RT Err Share" }}),
+          el("th", {{ textContent: "Pred Complex L2" }}),
+          el("th", {{ textContent: "Pred Err Share" }})
+        ])]),
+        el("tbody", null, bgNames.map(g => {{
+          const rg = rt.band_groups[g] || {{}};
+          const pg = (pr && pr.band_groups && pr.band_groups[g]) ? pr.band_groups[g] : {{}};
+          return el("tr", null, [
+            el("td", {{ textContent: g }}),
+            el("td", {{ textContent: JSON.stringify(rg.band_range || []) }}),
+            el("td", {{ textContent: fmt(rg.real_energy_share, 3) }}),
+            el("td", {{ textContent: fmt(rg.complex_l2_rel, 4) }}),
+            el("td", {{ textContent: fmt(rg.mag_l2_rel, 4) }}),
+            el("td", {{ textContent: fmt(rg.error_energy_share, 3) }}),
+            el("td", {{ textContent: fmt(pg.complex_l2_rel, 4) }}),
+            el("td", {{ textContent: fmt(pg.error_energy_share, 3) }})
+          ]);
+        }}))
+      ]));
+    }}
+
+    // Per-band error SVG curve
+    const pbRt = rt.per_band || {{}};
+    if (Array.isArray(pbRt.band_indices) && pbRt.band_indices.length > 0) {{
+      const grid = el("div", {{ className: "grid-2" }});
+      grid.appendChild(lineChartSVG(pbRt.band_indices, pbRt.complex_l2_rel || [], {{
+        title: "Round-Trip per-band complex L2 rel",
+        color: "#38bdf8"
+      }}));
+      if (pr && pr.per_band) {{
+        grid.appendChild(lineChartSVG(pr.per_band.band_indices || pbRt.band_indices, pr.per_band.complex_l2_rel || [], {{
+          title: "Predicted per-band complex L2 rel",
+          color: "#a78bfa"
+        }}));
+      }}
+      card.appendChild(grid);
+    }}
+
+    // Top-K worst bands table
+    const usePredTop = Boolean(pr && Array.isArray(pr.top_k_worst_bands) && pr.top_k_worst_bands.length > 0);
+    const topSrc = usePredTop ? pr.top_k_worst_bands : (rt.top_k_worst_bands || []);
+    if (topSrc.length > 0) {{
+      card.appendChild(el("h3", {{ textContent: (usePredTop ? "Top-K Worst Bands (Predicted)" : "Top-K Worst Bands (Round-Trip)") }}));
+      card.appendChild(el("table", null, [
+        el("thead", null, [el("tr", null, [
+          el("th", {{ textContent: "Band" }}),
+          el("th", {{ textContent: "Error Energy Share" }}),
+          el("th", {{ textContent: "Signal Energy Share" }}),
+          el("th", {{ textContent: "Complex L2 Rel" }}),
+          el("th", {{ textContent: "Mag L2 Rel" }})
+        ])]),
+        el("tbody", null, topSrc.map(b => el("tr", null, [
+          el("td", {{ textContent: String(b.band_index) }}),
+          el("td", {{ textContent: fmt(b.error_energy_share, 4) }}),
+          el("td", {{ textContent: fmt(b.real_energy_share, 4) }}),
+          el("td", {{ textContent: fmt(b.complex_l2_rel, 4) }}),
+          el("td", {{ textContent: fmt(b.mag_l2_rel, 4) }})
+        ])))
+      ]));
+    }}
+    return card;
+  }}
+
   function renderOptInProbes(prec, ref) {{
     const card = el("section", {{ className: "card", "data-section": "opt_in_probes" }});
     card.appendChild(el("h2", {{ textContent: "Opt-In Numerical Precision & Step-Refinement Probes" }}));
@@ -1104,6 +1284,8 @@ canvas.waterfall {{
   if (sections.spectral_waterfall) cards.push(["spectral_waterfall", "Waterfall", renderWaterfall(sections.spectral_waterfall)]);
   if (sections.mso_lanes) cards.push(["mso_lanes", "MSO Lanes", renderMsoLanes(sections.mso_lanes)]);
   if (sections.relay_alignment) cards.push(["relay_alignment", "Relay Lag Alignment", renderRelayAlignment(sections.relay_alignment)]);
+  if (sections.selection_funnel) cards.push(["selection_funnel", "Selection Funnel", renderSelectionFunnel(sections.selection_funnel)]);
+  if (sections.boundary_codec) cards.push(["boundary_codec", "Boundary Codec", renderBoundaryCodec(sections.boundary_codec)]);
   if (sections.architecture_analysis) cards.push(["architecture_analysis", "Schematic", renderArchitecture(sections.architecture_analysis)]);
   if (sections.captures) cards.push(["captures", "Long Captures", renderCaptures(sections.captures)]);
   if (sections.metrics) cards.push(["metrics", "Signal / Network / Encoder / Decoder", renderMetrics(sections.metrics)]);

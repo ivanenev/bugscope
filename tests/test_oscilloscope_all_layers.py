@@ -2122,8 +2122,9 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
         assert probe_empirical_math_properties(lambda z: np.abs(z), x_small, seed=0)["is_empirically_affine"] is False
     assert probe_empirical_math_properties(lambda z: np.abs(z), np.array([1e-315], dtype=np.float64), seed=0)["is_empirically_affine"] is False
 
+    import linecache
+
     if _sys.version_info >= (3, 11):
-        import linecache
         src_tl = "f1, f2 = lambda x: np.sin(x), lambda x: np.fft.fft(x)\nouter = lambda x: (lambda y: np.fft.fft(y))(np.sin(x))\n"
         fn_tl = "<test_r18_top_level_lambdas>"
         linecache.cache[fn_tl] = (len(src_tl), None, src_tl.splitlines(keepends=True), fn_tl)

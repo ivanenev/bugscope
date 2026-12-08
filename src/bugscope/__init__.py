@@ -192,6 +192,10 @@ __all__ = [
     "DIAGNOSIS_THRESHOLDS",
     "probe_complex_lag_alignment",
     "audit_multihop_wave_relay",
+    "CANONICAL_FUNNEL_STAGES",
+    "PRE_EVAL_DROP_STAGES",
+    "audit_selection_funnel",
+    "audit_boundary_codec",
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -204,6 +208,9 @@ from .api import Observation as Observation
 
 # Composition layer: one call runs every instrument and writes an openable bundle.
 from .api import observe as observe  # noqa: E402
+from .boundary_codec_layer import (  # noqa: E402
+    audit_boundary_codec as audit_boundary_codec,
+)
 from .capture_layer import coherent_downsample as coherent_downsample
 
 # Long-capture renderer (capture_layer.py) — additive, no existing instrument touched.
@@ -239,4 +246,13 @@ from .resonance_layer import (
 )
 from .resonance_layer import (
     audit_partial_resonance as audit_partial_resonance,
+)
+from .selection_layer import (  # noqa: E402
+    CANONICAL_FUNNEL_STAGES as CANONICAL_FUNNEL_STAGES,
+)
+from .selection_layer import (
+    PRE_EVAL_DROP_STAGES as PRE_EVAL_DROP_STAGES,
+)
+from .selection_layer import (
+    audit_selection_funnel as audit_selection_funnel,
 )

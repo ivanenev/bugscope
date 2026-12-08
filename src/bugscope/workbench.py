@@ -434,21 +434,35 @@ canvas.waterfall {{
       return svg;
     }}
 
-    let xMin = Math.min(...xs.filter(v => v !== null && Number.isFinite(v)));
-    let xMax = Math.max(...xs.filter(v => v !== null && Number.isFinite(v)));
-    if (xMax <= xMin) {{ xMin -= 1; xMax += 1; }}
-    let yMin = Math.min(...validPts.map(p => p[1]));
-    let yMax = Math.max(...validPts.map(p => p[1]));
+    let xMin = Infinity, xMax = -Infinity;
+    for (let i = 0; i < xs.length; i++) {{
+      const xv = xs[i];
+      if (xv !== null && Number.isFinite(xv)) {{
+        if (xv < xMin) xMin = xv;
+        if (xv > xMax) xMax = xv;
+      }}
+    }}
+    let yMin = Infinity, yMax = -Infinity;
+    for (let i = 0; i < validPts.length; i++) {{
+      const yv = validPts[i][1];
+      if (yv < yMin) yMin = yv;
+      if (yv > yMax) yMax = yv;
+    }}
     if (opts && opts.yMin !== undefined) yMin = opts.yMin;
     if (opts && opts.yMax !== undefined) yMax = opts.yMax;
-    if (yMax <= yMin) {{ yMin -= 1; yMax += 1; }}
 
-    const sx = v => padL + ((v - xMin) / (xMax - xMin)) * (W - padL - padR);
-    const sy = v => (H - padB) - ((v - yMin) / (yMax - yMin)) * (H - padT - padB);
+    const xSpan = xMax - xMin;
+    const ySpan = yMax - yMin;
+    const sx = (xSpan > 0 && Number.isFinite(xSpan))
+      ? (v => padL + ((v - xMin) / xSpan) * (W - padL - padR))
+      : (() => (padL + W - padR) / 2);
+    const sy = (ySpan > 0 && Number.isFinite(ySpan))
+      ? (v => (H - padB) - ((v - yMin) / ySpan) * (H - padT - padB))
+      : (() => (padT + H - padB) / 2);
 
     for (let g = 0; g <= 4; g++) {{
       const gy = padT + (g / 4) * (H - padT - padB);
-      const yv = yMax - (g / 4) * (yMax - yMin);
+      const yv = (ySpan > 0 && Number.isFinite(ySpan)) ? (yMax - (g / 4) * ySpan) : yMin;
       svg.appendChild(svgEl("line", {{ x1: padL, y1: gy, x2: W - padR, y2: gy, stroke: "#1f2a40", "stroke-width": 1 }}));
       const lbl = svgEl("text", {{ x: padL - 5, y: gy + 3, fill: "#8ea0be", "text-anchor": "end", "font-size": 9, "font-family": "monospace" }});
       lbl.textContent = fmt(yv, 2);

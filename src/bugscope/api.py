@@ -27,6 +27,7 @@ Anything not supplied is *declared omitted* in the bundle rather than silently s
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -345,7 +346,7 @@ def observe(
     selection_funnel_out: Optional[Dict[str, Any]] = None
     if selection_funnel is not None:
         if selection_funnel.get("kind") == "bugscope_selection_funnel_audit":
-            selection_funnel_out = dict(selection_funnel)
+            selection_funnel_out = copy.deepcopy(dict(selection_funnel))
         else:
             selection_funnel_out = audit_selection_funnel(**dict(selection_funnel))
         numbers["selection_funnel"] = selection_funnel_out
@@ -354,7 +355,7 @@ def observe(
     boundary_codec_out: Optional[Dict[str, Any]] = None
     if boundary_codec is not None:
         if boundary_codec.get("kind") == "bugscope_boundary_codec_audit":
-            boundary_codec_out = dict(boundary_codec)
+            boundary_codec_out = copy.deepcopy(dict(boundary_codec))
         else:
             boundary_codec_out = audit_boundary_codec(**dict(boundary_codec))
         numbers["boundary_codec"] = boundary_codec_out

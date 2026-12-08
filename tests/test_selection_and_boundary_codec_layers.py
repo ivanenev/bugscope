@@ -384,8 +384,88 @@ def test_observe_renders_both_new_panels_and_valid_workbench_js(tmp_path: Path) 
         proc = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True, check=False)
         assert proc.returncode == 0, f"Workbench JS syntax error:\n{proc.stderr}"
 
+        bundle_match = re.search(
+            r'<script type="application/json" id="bugscope-bundle">(.*?)</script>',
+            html,
+            flags=re.DOTALL,
+        )
+        assert bundle_match is not None
+        bundle_file = tmp_path / "workbench_bundle.json"
+        bundle_file.write_text(bundle_match.group(1), encoding="utf-8")
 
-def test_new_layers_isolated_subprocess_independence() -> None:
+        # Execute the bundle script in Node with a minimal DOM shim to verify both new cards & tabs register cleanly.
+        dom_runner = tmp_path / "workbench_dom_smoke.js"
+        dom_runner.write_text(
+            r"""
+const fs = require("fs");
+class FakeEl {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.attrs = {};
+    this.dataset = {};
+    this.style = {};
+    this.className = "";
+    this.textContent = "";
+    this.classList = {
+      _set: new Set(),
+      add(c) { this._set.add(c); },
+      remove(c) { this._set.delete(c); },
+      toggle(c, f) { if (f) this._set.add(c); else this._set.delete(c); },
+    };
+  }
+  get lastChild() { return this.children[this.children.length - 1]; }
+  appendChild(c) { this.children.push(c); return c; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener() {}
+  querySelectorAll() { return []; }
+}
+const bundleEl = new FakeEl("script");
+bundleEl.textContent = fs.readFileSync(process.argv[3], "utf8");
+const roots = {
+  "bugscope-bundle": bundleEl,
+  "manifest-badges": new FakeEl("div"),
+  "tab-bar": new FakeEl("div"),
+  "workbench-root": new FakeEl("div"),
+};
+global.document = {
+  getElementById: (id) => roots[id] || (roots[id] = new FakeEl("div")),
+  createElement: (tag) => new FakeEl(tag),
+  createElementNS: (_ns, tag) => new FakeEl(tag),
+  querySelectorAll: () => [],
+};
+const src = fs.readFileSync(process.argv[2], "utf8");
+new Function(src)();
+const tabLabels = roots["tab-bar"].children.map((c) => c.textContent);
+const badgeLabels = roots["manifest-badges"].children.map((c) => c.textContent);
+const cardHeadings = roots["workbench-root"].children.map((card) => {
+  const h = card.children.find((ch) => ch.tag === "h2");
+  return h ? h.textContent : "";
+});
+if (!tabLabels.includes("Selection Funnel") || !tabLabels.includes("Boundary Codec")) {
+  throw new Error("Missing tabs: " + JSON.stringify(tabLabels));
+}
+if (!badgeLabels.includes("ACTIVE:selection_funnel") || !badgeLabels.includes("ACTIVE:boundary_codec")) {
+  throw new Error("Missing badges: " + JSON.stringify(badgeLabels));
+}
+if (!cardHeadings.some((h) => h.includes("Selection Funnel")) || !cardHeadings.some((h) => h.includes("Boundary Codec"))) {
+  throw new Error("Missing cards: " + JSON.stringify(cardHeadings));
+}
+console.log("DOM_SMOKE_OK", JSON.stringify({ tabLabels, cardHeadings }));
+""",
+            encoding="utf-8",
+        )
+        run_proc = subprocess.run(
+            ["node", str(dom_runner), str(js_file), str(bundle_file)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert run_proc.returncode == 0, f"Workbench DOM smoke failed:\n{run_proc.stderr}"
+        assert "DOM_SMOKE_OK" in run_proc.stdout
+
+
+def test_new_layers_isolated_subprocess_independence(tmp_path: Path) -> None:
     pkg_src = str(Path(__file__).resolve().parents[1] / "src")
     code = r"""
 import numpy as np
@@ -397,7 +477,7 @@ assert f["summary"]["starvation_detected"] is True
 rng = np.random.default_rng(3)
 s = rng.standard_normal((6, 12)) + 1j * rng.standard_normal((6, 12))
 b = bugscope.audit_boundary_codec(s, s * 0.5, internal_code=np.ones(8))
-assert b["roundtrip"]["mag_error_energy_share"] == 1.0
+assert abs(b["roundtrip"]["mag_error_energy_share"] - 1.0) < 1e-12
 print("ISOLATED_NEW_LAYERS_OK")
 """
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
@@ -405,7 +485,7 @@ print("ISOLATED_NEW_LAYERS_OK")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     proc = subprocess.run(
         [sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {pkg_src!r}); " + code],
-        cwd="/tmp",
+        cwd=str(tmp_path),
         env=env,
         capture_output=True,
         text=True,
@@ -413,3 +493,104 @@ print("ISOLATED_NEW_LAYERS_OK")
     )
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "ISOLATED_NEW_LAYERS_OK" in proc.stdout
+
+
+def test_coderabbit_edge_cases_selection_and_boundary_codec(tmp_path: Path) -> None:
+    # 1. api.observe deep-copies precomputed dicts so caller mutation cannot desync Observation
+    pre_sf = audit_selection_funnel({"generated": 10, "evaluated": 10, "committed": 5, "rejected": 5})
+    pre_bc = audit_boundary_codec(np.ones((3, 4), dtype=np.float64), np.ones((3, 4), dtype=np.float64))
+    obs = observe(out_dir=tmp_path / "deep_copy", selection_funnel=pre_sf, boundary_codec=pre_bc)
+    pre_sf["summary"]["committed"] = 9999
+    pre_bc["roundtrip"]["exact_match"] = False
+    assert obs.selection_funnel is not None and obs.selection_funnel["summary"]["committed"] == 5
+    assert obs.boundary_codec is not None and obs.boundary_codec["roundtrip"]["exact_match"] is True
+
+    # 2. Subnormal float64 norm preserved (not dropped to None)
+    s_sub = np.array([1e-315, 0.0], dtype=np.float64)
+    out_sub = audit_boundary_codec(s_sub, np.zeros_like(s_sub))
+    assert out_sub["roundtrip"]["complex_l2_abs"] is not None
+    assert np.isclose(out_sub["roundtrip"]["complex_l2_abs"], 1e-315, rtol=1e-6)
+
+    # 3. Masked-out huge channel does NOT raise under np.seterr(all="raise")
+    s_r = np.array([[1e308, 1e308], [1e-100, 2e-100]], dtype=np.float64)
+    s_h = np.array([[1e308, 1e308], [1e-100, 1e-100]], dtype=np.float64)
+    with np.errstate(all="raise"):
+        out_masked = audit_boundary_codec(s_r, s_h, support_mask=np.array([False, True]))
+    assert out_masked["roundtrip"]["complex_l2_abs"] is not None
+    assert np.isclose(out_masked["roundtrip"]["complex_l2_abs"], 1e-100, rtol=1e-6)
+
+    # 4. Small residual beside huge shared component preserved (exact_match=False, exact norm)
+    s_big_a = np.array([1e308, 1e-100], dtype=np.float64)
+    s_big_b = np.array([1e308, 0.0], dtype=np.float64)
+    out_big = audit_boundary_codec(s_big_a, s_big_b)
+    assert out_big["roundtrip"]["exact_match"] is False
+    assert out_big["roundtrip"]["complex_l2_abs"] is not None
+    assert np.isclose(out_big["roundtrip"]["complex_l2_abs"], 1e-100, rtol=1e-6)
+    assert out_big["roundtrip"]["mag_error_energy_share"] == pytest.approx(1.0)
+
+    # 5. Per-pair finiteness + masked n_bands on empty block when only s_predicted is non-finite
+    s_clean = np.ones((3, 4), dtype=np.float64)
+    s_pred_nan = np.ones((3, 4), dtype=np.float64)
+    s_pred_nan[0, 0] = np.nan
+    out_pf = audit_boundary_codec(
+        s_clean,
+        s_clean * 0.5,
+        s_pred_nan,
+        support_mask=np.array([False, True, True]),
+    )
+    assert out_pf["all_finite"] is False
+    assert out_pf["non_finite_input"] is True
+    assert out_pf["roundtrip"]["complex_l2_rel"] == pytest.approx(0.5)
+    assert out_pf["predicted"]["complex_l2_rel"] is None
+    assert out_pf["predicted"]["band_groups"]["low"]["n_bands"] == 0
+    assert out_pf["predicted"]["band_groups"]["mid"]["n_bands"] == 1
+    assert out_pf["predicted"]["band_groups"]["high"]["n_bands"] == 1
+
+    # 6. Exact int64 threshold above 2**53 in _audit_code_compression
+    code_i64 = np.array([2**53, 2**53 + 1, -(2**63)], dtype=np.int64)
+    out_i64 = audit_boundary_codec(
+        np.ones((2, 4), dtype=np.float64),
+        np.ones((2, 4), dtype=np.float64),
+        internal_code=code_i64,
+        active_thresh=float(2**53),
+    )
+    assert out_i64["code_compression"]["active_code_count_mean"] == pytest.approx(2.0)
+
+    # 7. Huge Python int funnel counts (10**309 / 10**309 == 1.0)
+    big_n = 10**309
+    out_huge_f = audit_selection_funnel({"generated": big_n, "evaluated": big_n, "committed": big_n})
+    assert out_huge_f["funnel"]["eval_rate_of_generated"] == pytest.approx(1.0)
+    assert out_huge_f["funnel"]["commit_rate_of_generated"] == pytest.approx(1.0)
+
+    # 8. Extreme float64 scores (1e308 mean/std/median, 1e200 Cohen's d)
+    out_ext_s = audit_selection_funnel(
+        {"generated": 2, "evaluated": 2, "committed": 2},
+        scores={"g": {"s": [1e308, 1e308]}},
+    )
+    assert out_ext_s["scores"]["observed"]["g"]["s"]["mean"] == pytest.approx(1e308)
+    assert out_ext_s["scores"]["observed"]["g"]["s"]["std"] == pytest.approx(0.0)
+    assert out_ext_s["scores"]["observed"]["g"]["s"]["median"] == pytest.approx(1e308)
+
+    out_cd = audit_selection_funnel(
+        {"generated": 2, "evaluated": 2, "committed": 2},
+        scores={"g": {"s": [1e200, 2e200]}},
+        null_scores={"g": {"s": [0.0, 0.0]}},
+    )
+    assert out_cd["scores"]["observed_vs_null"]["g"]["s"]["cohens_d"] == pytest.approx(3.0)
+
+    # 9. Reused mutated snapshot dict generator + exact int64 byte cap above 2**53
+    def _reused_snap_gen():
+        d = {"step": 0, "used_bytes": 2**53, "cap_bytes": 2**53}
+        yield d
+        d["step"] = 1
+        d["used_bytes"] = 2**53 + 1
+        yield d
+
+    out_mem = audit_selection_funnel(
+        {"generated": 10, "evaluated": 10, "committed": 10},
+        memory_snapshots=_reused_snap_gen(),
+    )
+    assert out_mem["memory"]["n_snapshots"] == 2
+    assert out_mem["memory"]["series"]["steps"] == [0, 1]
+    assert out_mem["memory"]["cap_exceeded_count"] == 1
+

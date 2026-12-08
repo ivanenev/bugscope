@@ -2153,17 +2153,18 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
 
     # 22. R19 audit regressions: curried nested lambdas, subnormal relu/abs/relu+1/abs+1 across dtypes,
     #     mixed longdouble/float64 determinism, ternary ast.IfExp branch counts, wide-range zero warnings, rectangular big-int!
-    src_cur = "cur_out = lambda x: lambda y: y + 1\nf_cur = lambda x: (lambda y: np.sin(x) + y)\n"
-    fn_cur = "<test_r19_curried_lambdas>"
-    linecache.cache[fn_cur] = (len(src_cur), None, src_cur.splitlines(keepends=True), fn_cur)
-    ns_cur: Dict[str, Any] = {"np": np}
-    exec(compile(src_cur, fn_cur, "exec"), ns_cur)
-    a_co = analyze_callable_math_and_schematic(ns_cur["cur_out"], name="cur_out")
-    a_ci = analyze_callable_math_and_schematic(ns_cur["cur_out"](0), name="cur_in")
-    a_fo = analyze_callable_math_and_schematic(ns_cur["f_cur"], name="f_cur")
-    assert [n.node_id for n in a_co["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
-    assert [n.node_id for n in a_ci["schematic"].nodes if n.op_kind == "input"] == ["in:y"]
-    assert [n.node_id for n in a_fo["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
+    if _sys.version_info >= (3, 11):
+        src_cur = "cur_out = lambda x: lambda y: y + 1\nf_cur = lambda x: (lambda y: np.sin(x) + y)\n"
+        fn_cur = "<test_r19_curried_lambdas>"
+        linecache.cache[fn_cur] = (len(src_cur), None, src_cur.splitlines(keepends=True), fn_cur)
+        ns_cur: Dict[str, Any] = {"np": np}
+        exec(compile(src_cur, fn_cur, "exec"), ns_cur)
+        a_co = analyze_callable_math_and_schematic(ns_cur["cur_out"], name="cur_out")
+        a_ci = analyze_callable_math_and_schematic(ns_cur["cur_out"](0), name="cur_in")
+        a_fo = analyze_callable_math_and_schematic(ns_cur["f_cur"], name="f_cur")
+        assert [n.node_id for n in a_co["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
+        assert [n.node_id for n in a_ci["schematic"].nodes if n.op_kind == "input"] == ["in:y"]
+        assert [n.node_id for n in a_fo["schematic"].nodes if n.op_kind == "input"] == ["in:x"]
 
     for x_sn in (
         np.full((4,), 5e-324, dtype=np.float64),

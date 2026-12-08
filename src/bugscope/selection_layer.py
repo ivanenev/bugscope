@@ -135,7 +135,12 @@ def _audit_single_funnel(
     com = counts["committed"]
 
     def _ratio(num: int, den: int) -> Optional[float]:
-        return _finite_or_none(float(num) / float(den)) if den > 0 else None
+        if den <= 0:
+            return None
+        try:
+            return _finite_or_none(num / den)
+        except OverflowError:
+            return None
 
     stages_table: List[Dict[str, Any]] = [
         {
@@ -203,6 +208,27 @@ def _audit_single_funnel(
     }
 
 
+def _scale_back_f64(pk: float, val: float) -> Optional[float]:
+    if val == 0.0 or pk == 0.0:
+        return 0.0
+    if not (math.isfinite(pk) and math.isfinite(val)):
+        return None
+    sign = -1.0 if val < 0.0 else 1.0
+    mp, ep = math.frexp(abs(pk))
+    mv, ev = math.frexp(abs(val))
+    m, e_extra = math.frexp(mp * mv)
+    total_exp = ep + ev + e_extra
+    if total_exp > 1024:
+        return None
+    try:
+        out = math.ldexp(m, total_exp)
+    except OverflowError:
+        return None
+    if out == 0.0:
+        return None
+    return _finite_or_none(sign * out)
+
+
 def _summarize_1d_floats(vals: Sequence[Optional[float]]) -> Dict[str, Any]:
     clean = [float(v) for v in vals if v is not None and math.isfinite(float(v))]
     n_total = len(vals)
@@ -225,20 +251,34 @@ def _summarize_1d_floats(vals: Sequence[Optional[float]]) -> Dict[str, Any]:
             "frac_non_positive": None,
         }
     arr = np.asarray(clean, dtype=np.float64)
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        mean_v = float(np.mean(arr))
-        std_v = float(np.std(arr))
+    pk = float(np.max(np.abs(arr)))
+    if pk == 0.0:
+        mean_v: Optional[float] = 0.0
+        std_v: Optional[float] = 0.0
+        p10_v: Optional[float] = 0.0
+        med_v: Optional[float] = 0.0
+        p90_v: Optional[float] = 0.0
+        p95_v: Optional[float] = 0.0
+    else:
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            arr_s = arr / pk
+            mean_v = _scale_back_f64(pk, float(np.mean(arr_s)))
+            std_v = _scale_back_f64(pk, float(np.std(arr_s)))
+            p10_v = _scale_back_f64(pk, float(np.percentile(arr_s, 10)))
+            med_v = _scale_back_f64(pk, float(np.median(arr_s)))
+            p90_v = _scale_back_f64(pk, float(np.percentile(arr_s, 90)))
+            p95_v = _scale_back_f64(pk, float(np.percentile(arr_s, 95)))
     return {
         "n_total": n_total,
         "n_finite": n_fin,
         "n_non_finite": n_total - n_fin,
-        "mean": _finite_or_none(mean_v),
-        "std": _finite_or_none(std_v),
+        "mean": mean_v,
+        "std": std_v,
         "min": _finite_or_none(float(np.min(arr))),
-        "p10": _finite_or_none(float(np.percentile(arr, 10))),
-        "median": _finite_or_none(float(np.median(arr))),
-        "p90": _finite_or_none(float(np.percentile(arr, 90))),
-        "p95": _finite_or_none(float(np.percentile(arr, 95))),
+        "p10": p10_v,
+        "median": med_v,
+        "p90": p90_v,
+        "p95": p95_v,
         "max": _finite_or_none(float(np.max(arr))),
         "latest": _finite_or_none(clean[-1]),
         "frac_positive": _finite_or_none(float(np.mean(arr > 0.0))),
@@ -251,12 +291,9 @@ def _audit_memory_snapshots(
     *,
     cap_saturation_thresh: float,
 ) -> Dict[str, Any]:
-    if isinstance(snapshots_in, Mapping):
-        snaps = [snapshots_in]
-    else:
-        snaps = list(snapshots_in)
-    if len(snaps) == 0:
-        raise ValueError("memory_snapshots must be non-empty when supplied")
+    snaps_iter: Iterable[Mapping[str, Any]] = (
+        (snapshots_in,) if isinstance(snapshots_in, Mapping) else snapshots_in
+    )
 
     steps: List[int] = []
     used_bytes_s: List[float] = []
@@ -269,28 +306,49 @@ def _audit_memory_snapshots(
     cap_exceeded = 0
     cap_saturated = 0
     util_valid = 0
+    n_snaps = 0
 
-    for idx, snap in enumerate(snaps):
+    for idx, snap in enumerate(snaps_iter):
+        n_snaps += 1
         if not isinstance(snap, Mapping):
             raise ValueError(f"memory_snapshots[{idx}] must be a mapping, got {type(snap).__name__}")
         step = _require_nonneg_int(snap.get("step", idx), f"memory_snapshots[{idx}]['step']")
-        ub = _require_nonneg_float(snap.get("used_bytes", 0.0), f"memory_snapshots[{idx}]['used_bytes']")
-        cb = _require_nonneg_float(snap.get("cap_bytes", 0.0), f"memory_snapshots[{idx}]['cap_bytes']")
+        ub_raw = snap.get("used_bytes", 0.0)
+        cb_raw = snap.get("cap_bytes", 0.0)
+        ub = _require_nonneg_float(ub_raw, f"memory_snapshots[{idx}]['used_bytes']")
+        cb = _require_nonneg_float(cb_raw, f"memory_snapshots[{idx}]['cap_bytes']")
+
+        # Preserve exact integer comparison above 2**53 before float rounding.
+        if isinstance(ub_raw, (int, np.integer)) and isinstance(cb_raw, (int, np.integer)):
+            ub_i, cb_i = int(ub_raw), int(cb_raw)
+            exceeded = ub_i > cb_i
+            if cb_i > 0:
+                try:
+                    bu = _finite_or_none(ub_i / cb_i)
+                except OverflowError:
+                    bu = None
+                util_valid += 1
+                if (bu is not None and bu >= cap_saturation_thresh) or exceeded:
+                    cap_saturated += 1
+            else:
+                bu = None
+        else:
+            exceeded = ub > cb
+            if cb > 0.0:
+                with np.errstate(over="ignore", under="ignore"):
+                    bu_raw = ub / cb
+                bu = _finite_or_none(bu_raw)
+                util_valid += 1
+                if (bu is not None and bu >= cap_saturation_thresh) or (bu is None and exceeded):
+                    cap_saturated += 1
+            else:
+                bu = None
 
         steps.append(step)
         used_bytes_s.append(ub)
         cap_bytes_s.append(cb)
-        if cb > 0.0:
-            with np.errstate(over="ignore", under="ignore"):
-                bu_raw = ub / cb
-            bu = _finite_or_none(bu_raw)
-            byte_util_s.append(bu)
-            util_valid += 1
-            if (bu is not None and bu >= cap_saturation_thresh) or (bu is None and ub > cb):
-                cap_saturated += 1
-        else:
-            byte_util_s.append(None)
-        if ub > cb:
+        byte_util_s.append(bu)
+        if exceeded:
             cap_exceeded += 1
 
         if "slots_used" in snap and snap["slots_used"] is not None:
@@ -320,8 +378,11 @@ def _audit_memory_snapshots(
         else:
             active_cand_s.append(None)
 
+    if n_snaps == 0:
+        raise ValueError("memory_snapshots must be non-empty when supplied")
+
     return {
-        "n_snapshots": len(snaps),
+        "n_snapshots": n_snaps,
         "cap_exceeded_count": int(cap_exceeded),
         "cap_saturated_count": int(cap_saturated),
         "frac_steps_cap_saturated": (
@@ -376,7 +437,7 @@ def _normalize_score_mapping(
                     f"{label}[{gk!r}][{mk!r}] must be a numeric sequence, got {type(seq).__name__}"
                 )
             if isinstance(seq, np.ndarray):
-                arr = seq
+                arr = np.array(seq, copy=True)
             elif isinstance(seq, Iterable):
                 seq_list = list(seq)
                 if any(isinstance(x, (bool, np.bool_)) for x in seq_list):
@@ -440,14 +501,18 @@ def _mann_whitney_auroc(obs: np.ndarray, null: np.ndarray) -> Optional[float]:
 
 def _cohens_d(obs: np.ndarray, null: np.ndarray) -> Optional[float]:
     n, m = int(obs.size), int(null.size)
-    if n == 0 or m == 0:
+    if n == 0 or m == 0 or n + m <= 2:
         return None
-    mean_diff = float(np.mean(obs) - np.mean(null))
-    if n + m <= 2:
+    pk = max(float(np.max(np.abs(obs))), float(np.max(np.abs(null))))
+    if not math.isfinite(pk) or pk == 0.0:
         return None
-    v_obs = float(np.var(obs, ddof=1)) if n > 1 else 0.0
-    v_null = float(np.var(null, ddof=1)) if m > 1 else 0.0
-    pooled_var = ((n - 1) * v_obs + (m - 1) * v_null) / float(n + m - 2)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        o_s = obs / pk
+        n_s = null / pk
+        mean_diff = float(np.mean(o_s) - np.mean(n_s))
+        v_obs = float(np.var(o_s, ddof=1)) if n > 1 else 0.0
+        v_null = float(np.var(n_s, ddof=1)) if m > 1 else 0.0
+        pooled_var = ((n - 1) * v_obs + (m - 1) * v_null) / float(n + m - 2)
     if not (math.isfinite(pooled_var) and pooled_var > 0.0):
         return None
     return _finite_or_none(mean_diff / math.sqrt(pooled_var))

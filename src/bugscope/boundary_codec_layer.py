@@ -99,18 +99,84 @@ def _safe_scaled_norm_f64(scale_ext: Any, pk: float, norm_s: float) -> Optional[
     mn, en = _frexp_native(norm_s)
     m, e_extra = math.frexp(ms * mp * mn)
     total_exp = es + ep + en + e_extra
-    if total_exp > 1024 or total_exp < -1021:
+    if total_exp > 1024:
         return None
     try:
-        return _finite_or_none(math.ldexp(m, total_exp))
+        val = math.ldexp(m, total_exp)
     except OverflowError:
         return None
-
-
-def _safe_ratio_db(num: float, den: float, factor: float = 20.0) -> Optional[float]:
-    if not (math.isfinite(num) and math.isfinite(den) and num > 0.0 and den > 0.0):
+    if val == 0.0:
         return None
-    return _finite_or_none(factor * (math.log10(num) - math.log10(den)))
+    return _finite_or_none(val)
+
+
+def _safe_factored_ratio_f64(
+    num_scale: Any,
+    num_val: float,
+    den_scale: Any,
+    den_val: float,
+) -> Optional[float]:
+    if den_val == 0.0 or float(den_scale == 0):
+        return None
+    if num_val == 0.0 or float(num_scale == 0):
+        return 0.0
+    if not (
+        np.isfinite(num_scale)
+        and math.isfinite(num_val)
+        and np.isfinite(den_scale)
+        and math.isfinite(den_val)
+    ):
+        return None
+    mns, ens = _frexp_native(num_scale)
+    mnv, env = _frexp_native(num_val)
+    mds, eds = _frexp_native(den_scale)
+    mdv, edv = _frexp_native(den_val)
+    m, e_extra = math.frexp((mns * mnv) / (mds * mdv))
+    total_exp = (ens + env) - (eds + edv) + e_extra
+    if total_exp > 1024:
+        return None
+    try:
+        val = math.ldexp(m, total_exp)
+    except OverflowError:
+        return None
+    if val == 0.0:
+        return None
+    return _finite_or_none(val)
+
+
+def _safe_factored_ratio_db(
+    num_scale: Any,
+    num_val: float,
+    den_scale: Any,
+    den_val: float,
+    factor: float = 20.0,
+) -> Optional[float]:
+    if (
+        not (
+            np.isfinite(num_scale)
+            and math.isfinite(num_val)
+            and np.isfinite(den_scale)
+            and math.isfinite(den_val)
+        )
+        or float(num_scale == 0)
+        or float(den_scale == 0)
+        or num_val <= 0.0
+        or den_val <= 0.0
+    ):
+        return None
+    mns, ens = _frexp_native(num_scale)
+    mnv, env = _frexp_native(num_val)
+    mds, eds = _frexp_native(den_scale)
+    mdv, edv = _frexp_native(den_val)
+    log2_num = math.log2(mns * mnv) + float(ens + env)
+    log2_den = math.log2(mds * mdv) + float(eds + edv)
+    return _finite_or_none(factor * (log2_num - log2_den) * math.log10(2.0))
+
+
+def _native_peak(arr: np.ndarray) -> Any:
+    if _is_ext_dtype(arr):
+        return np.longdouble(_component_peak_native(arr))
+    return _component_peak(arr)
 
 
 def _prepare_raw_wave(
@@ -120,7 +186,7 @@ def _prepare_raw_wave(
     orig_ref = arr if isinstance(arr, np.ndarray) else None
     sha_before = array_sha256(orig_ref) if orig_ref is not None else None
 
-    raw = np.asarray(arr)
+    raw = np.array(arr, copy=True)
     if np.issubdtype(raw.dtype, np.bool_) or not np.issubdtype(raw.dtype, np.number):
         raise ValueError(f"{label} must have a numeric (real or complex) dtype, got {raw.dtype!r}")
     if raw.ndim not in (1, 2, 3):
@@ -129,6 +195,7 @@ def _prepare_raw_wave(
         )
     if any(int(s) == 0 for s in raw.shape):
         raise ValueError(f"{label} must be non-empty along every axis; got shape {raw.shape}")
+    raw.setflags(write=False)
 
     orig_shape = tuple(int(s) for s in raw.shape)
     if raw.ndim == 1:
@@ -251,25 +318,45 @@ def _prepare_support_mask(support_mask: Optional[Any], D: int) -> Optional[np.nd
 
 
 def _compute_reconstruction_block(
-    s_real_s: np.ndarray,
-    s_hat_s: np.ndarray,
+    r_view: np.ndarray,
+    h_view: np.ndarray,
     *,
     common_scale: Any,
     band_groups_spec: Dict[str, Tuple[int, int]],
     top_k_bands: int,
     support_mask: Optional[np.ndarray],
 ) -> Dict[str, Any]:
-    """Compute exact global, magnitude/phase-decomposed, and per-band error metrics on scaled `(B, D, T)` arrays."""
-    B, D, T = s_real_s.shape
+    """Compute exact global, magnitude/phase-decomposed, and per-band error metrics on `(B, D, T)` arrays."""
+    B, D, T = r_view.shape
     if support_mask is not None:
-        r_act = s_real_s[:, support_mask, :]
-        h_act = s_hat_s[:, support_mask, :]
+        active_indices = [d for d in range(D) if bool(support_mask[d])]
+        r_raw_act = r_view[:, active_indices, :]
+        h_raw_act = h_view[:, active_indices, :]
     else:
-        r_act = s_real_s
-        h_act = s_hat_s
+        active_indices = list(range(D))
+        r_raw_act = r_view
+        h_raw_act = h_view
+    band_to_pos = {d: pos for pos, d in enumerate(active_indices)}
 
-    diff_act = h_act - r_act
+    exact_match = bool(np.array_equal(r_raw_act, h_raw_act))
+
+    r_act = _scale_to_c128(r_raw_act, common_scale)
+    h_act = _scale_to_c128(h_raw_act, common_scale)
     n_elem = float(r_act.size)
+
+    # Compute elementwise differences on unscaled active channels first so small residuals next to
+    # large shared components (e.g. [1e308, 1e-100] vs [1e308, 0]) never underflow before subtraction;
+    # fall back to common-scaled subtraction only if native subtraction overflows (e.g. +1e308 - -1e308).
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        r_for_sub = r_raw_act.astype(np.float64, copy=False) if np.issubdtype(r_raw_act.dtype, np.integer) else r_raw_act
+        h_for_sub = h_raw_act.astype(np.float64, copy=False) if np.issubdtype(h_raw_act.dtype, np.integer) else h_raw_act
+        diff_raw_act = h_for_sub - r_for_sub
+    if _is_finite_array(diff_raw_act):
+        diff_scale = _native_peak(diff_raw_act)
+        diff_act = _scale_to_c128(diff_raw_act, diff_scale)
+    else:
+        diff_scale = common_scale
+        diff_act = h_act - r_act
 
     l2_real_s, _, _ = _safe_l2_and_rms(r_act)
     l2_hat_s, _, _ = _safe_l2_and_rms(h_act)
@@ -277,13 +364,26 @@ def _compute_reconstruction_block(
 
     m_real_act = np.hypot(r_act.real, r_act.imag)
     m_hat_act = np.hypot(h_act.real, h_act.imag)
-    m_diff_act = m_hat_act - m_real_act
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        m_r_raw = np.hypot(r_for_sub.real, r_for_sub.imag) if np.iscomplexobj(r_for_sub) else np.abs(r_for_sub)
+        m_h_raw = np.hypot(h_for_sub.real, h_for_sub.imag) if np.iscomplexobj(h_for_sub) else np.abs(h_for_sub)
+        m_diff_raw_act = m_h_raw - m_r_raw
+    if _is_finite_array(m_diff_raw_act):
+        m_diff_scale = _native_peak(m_diff_raw_act)
+        m_diff_act = (
+            np.zeros(m_diff_raw_act.shape, dtype=np.float64)
+            if float(m_diff_scale == 0)
+            else np.asarray(_scale_array(m_diff_raw_act, m_diff_scale), dtype=np.float64)
+        )
+    else:
+        m_diff_scale = common_scale
+        m_diff_act = m_hat_act - m_real_act
     l2_mdiff_s, _, _ = _safe_l2_and_rms(m_diff_act)
 
-    complex_l2_abs = _safe_scaled_norm_f64(common_scale, 1.0, l2_diff_s)
-    mag_l2_abs = _safe_scaled_norm_f64(common_scale, 1.0, l2_mdiff_s)
-    # MSE = (common_scale * l2_diff_s)^2 / n_elem (computed overflow-safely)
-    rms_diff_abs = _safe_scaled_norm_f64(common_scale, 1.0, l2_diff_s / math.sqrt(n_elem))
+    complex_l2_abs = _safe_scaled_norm_f64(diff_scale, 1.0, l2_diff_s)
+    mag_l2_abs = _safe_scaled_norm_f64(m_diff_scale, 1.0, l2_mdiff_s)
+    # MSE = (diff_scale * l2_diff_s)^2 / n_elem (computed overflow-safely)
+    rms_diff_abs = _safe_scaled_norm_f64(diff_scale, 1.0, l2_diff_s / math.sqrt(n_elem))
     if rms_diff_abs is not None:
         with np.errstate(over="ignore", under="ignore"):
             c_mse_raw = rms_diff_abs * rms_diff_abs
@@ -291,10 +391,18 @@ def _compute_reconstruction_block(
     else:
         complex_mse = None
 
-    complex_l2_rel = _finite_or_none(l2_diff_s / l2_real_s) if l2_real_s > 0.0 else None
-    mag_l2_rel = _finite_or_none(l2_mdiff_s / l2_real_s) if l2_real_s > 0.0 else None
-    complex_snr_db = _safe_ratio_db(l2_real_s, l2_diff_s, factor=20.0)
-    mag_snr_db = _safe_ratio_db(l2_real_s, l2_mdiff_s, factor=20.0)
+    complex_l2_rel = (
+        _safe_factored_ratio_f64(diff_scale, l2_diff_s, common_scale, l2_real_s)
+        if l2_real_s > 0.0
+        else None
+    )
+    mag_l2_rel = (
+        _safe_factored_ratio_f64(m_diff_scale, l2_mdiff_s, common_scale, l2_real_s)
+        if l2_real_s > 0.0
+        else None
+    )
+    complex_snr_db = _safe_factored_ratio_db(common_scale, l2_real_s, diff_scale, l2_diff_s, factor=20.0)
+    mag_snr_db = _safe_factored_ratio_db(common_scale, l2_real_s, m_diff_scale, l2_mdiff_s, factor=20.0)
 
     if l2_real_s > 0.0 and l2_hat_s > 0.0:
         pk_ra = _component_peak(r_act)
@@ -319,23 +427,23 @@ def _compute_reconstruction_block(
 
     # Exact reverse-triangle-inequality decomposition: || |a| - |b| ||^2 <= ||a - b||^2
     if l2_diff_s > 0.0:
-        ratio_m = _clamp(l2_mdiff_s / l2_diff_s, 0.0, 1.0)
-        mag_err_share: Optional[float] = _finite_or_none(ratio_m * ratio_m)
-        phase_err_share: Optional[float] = (
-            _finite_or_none(_clamp(1.0 - float(mag_err_share), 0.0, 1.0))
-            if mag_err_share is not None
-            else None
-        )
+        ratio_m_raw = _safe_factored_ratio_f64(m_diff_scale, l2_mdiff_s, diff_scale, l2_diff_s)
+        if ratio_m_raw is not None:
+            ratio_m = _clamp(ratio_m_raw, 0.0, 1.0)
+            mag_err_share: Optional[float] = _finite_or_none(ratio_m * ratio_m)
+            phase_err_share: Optional[float] = (
+                _finite_or_none(_clamp(1.0 - float(mag_err_share), 0.0, 1.0))
+                if mag_err_share is not None
+                else None
+            )
+        else:
+            mag_err_share = None
+            phase_err_share = None
     else:
         mag_err_share = None
         phase_err_share = None
 
-    # Per-band metrics (restricted consistently to support_mask when supplied; overflow/underflow-safe via _safe_l2_and_rms)
-    diff_all = s_hat_s - s_real_s
-    m_real_all = np.hypot(s_real_s.real, s_real_s.imag)
-    m_hat_all = np.hypot(s_hat_s.real, s_hat_s.imag)
-    m_diff_all = m_hat_all - m_real_all
-
+    # Per-band metrics restricted strictly to active channels (masked-out channels never touched)
     per_band_complex_rel: List[Optional[float]] = []
     per_band_mag_rel: List[Optional[float]] = []
     per_band_real_share: List[Optional[float]] = []
@@ -343,21 +451,30 @@ def _compute_reconstruction_block(
 
     band_rows: List[Dict[str, Any]] = []
     for d in range(D):
-        if support_mask is not None and not bool(support_mask[d]):
+        if d not in band_to_pos:
             per_band_complex_rel.append(None)
             per_band_mag_rel.append(None)
             per_band_real_share.append(None)
             per_band_err_share.append(None)
             continue
-        rb = s_real_s[:, d, :]
-        db = diff_all[:, d, :]
-        mdb = m_diff_all[:, d, :]
+        pos = band_to_pos[d]
+        rb = r_act[:, pos, :]
+        db = diff_act[:, pos, :]
+        mdb = m_diff_act[:, pos, :]
         n_rb, _, _ = _safe_l2_and_rms(rb)
         n_db, _, _ = _safe_l2_and_rms(db)
         n_mdb, _, _ = _safe_l2_and_rms(mdb)
 
-        c_rel = _finite_or_none(n_db / n_rb) if n_rb > 0.0 else None
-        m_rel = _finite_or_none(n_mdb / n_rb) if n_rb > 0.0 else None
+        c_rel = (
+            _safe_factored_ratio_f64(diff_scale, n_db, common_scale, n_rb)
+            if n_rb > 0.0
+            else None
+        )
+        m_rel = (
+            _safe_factored_ratio_f64(m_diff_scale, n_mdb, common_scale, n_rb)
+            if n_rb > 0.0
+            else None
+        )
         r_sh = (
             _finite_or_none(_clamp((n_rb / l2_real_s) ** 2, 0.0, 1.0))
             if l2_real_s > 0.0
@@ -386,27 +503,21 @@ def _compute_reconstruction_block(
     # Low / Mid / High band groups (respecting support_mask consistently)
     band_groups: Dict[str, Dict[str, Any]] = {}
     for gname, (lo, hi) in band_groups_spec.items():
-        if support_mask is not None:
-            active_in_group = [d for d in range(lo, hi) if bool(support_mask[d])]
-            if not active_in_group:
-                band_groups[gname] = {
-                    "band_range": [int(lo), int(hi)],
-                    "n_bands": 0,
-                    "complex_l2_rel": None,
-                    "mag_l2_rel": None,
-                    "real_energy_share": None,
-                    "error_energy_share": None,
-                }
-                continue
-            rg = s_real_s[:, active_in_group, :]
-            dg = diff_all[:, active_in_group, :]
-            mdg = m_diff_all[:, active_in_group, :]
-            n_grp_bands = len(active_in_group)
-        else:
-            rg = s_real_s[:, lo:hi, :]
-            dg = diff_all[:, lo:hi, :]
-            mdg = m_diff_all[:, lo:hi, :]
-            n_grp_bands = int(hi - lo)
+        active_pos_in_group = [band_to_pos[d] for d in range(lo, hi) if d in band_to_pos]
+        if not active_pos_in_group:
+            band_groups[gname] = {
+                "band_range": [int(lo), int(hi)],
+                "n_bands": 0,
+                "complex_l2_rel": None,
+                "mag_l2_rel": None,
+                "real_energy_share": None,
+                "error_energy_share": None,
+            }
+            continue
+        rg = r_act[:, active_pos_in_group, :]
+        dg = diff_act[:, active_pos_in_group, :]
+        mdg = m_diff_act[:, active_pos_in_group, :]
+        n_grp_bands = len(active_pos_in_group)
 
         n_rg, _, _ = _safe_l2_and_rms(rg)
         n_dg, _, _ = _safe_l2_and_rms(dg)
@@ -414,8 +525,16 @@ def _compute_reconstruction_block(
         band_groups[gname] = {
             "band_range": [int(lo), int(hi)],
             "n_bands": n_grp_bands,
-            "complex_l2_rel": _finite_or_none(n_dg / n_rg) if n_rg > 0.0 else None,
-            "mag_l2_rel": _finite_or_none(n_mdg / n_rg) if n_rg > 0.0 else None,
+            "complex_l2_rel": (
+                _safe_factored_ratio_f64(diff_scale, n_dg, common_scale, n_rg)
+                if n_rg > 0.0
+                else None
+            ),
+            "mag_l2_rel": (
+                _safe_factored_ratio_f64(m_diff_scale, n_mdg, common_scale, n_rg)
+                if n_rg > 0.0
+                else None
+            ),
             "real_energy_share": (
                 _finite_or_none(_clamp((n_rg / l2_real_s) ** 2, 0.0, 1.0)) if l2_real_s > 0.0 else None
             ),
@@ -436,7 +555,7 @@ def _compute_reconstruction_block(
     )[:k_eff]
 
     return {
-        "exact_match": bool(l2_diff_s == 0.0),
+        "exact_match": exact_match,
         "complex_l2_abs": complex_l2_abs,
         "complex_l2_rel": complex_l2_rel,
         "complex_mse": complex_mse,
@@ -461,7 +580,12 @@ def _compute_reconstruction_block(
     }
 
 
-def _empty_reconstruction_block(D: int, band_groups_spec: Dict[str, Tuple[int, int]]) -> Dict[str, Any]:
+def _empty_reconstruction_block(
+    D: int,
+    band_groups_spec: Dict[str, Tuple[int, int]],
+    *,
+    support_mask: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
     return {
         "exact_match": None,
         "complex_l2_abs": None,
@@ -479,7 +603,11 @@ def _empty_reconstruction_block(D: int, band_groups_spec: Dict[str, Tuple[int, i
         "band_groups": {
             gname: {
                 "band_range": [int(lo), int(hi)],
-                "n_bands": int(hi - lo),
+                "n_bands": (
+                    sum(1 for d in range(lo, hi) if bool(support_mask[d]))
+                    if support_mask is not None
+                    else int(hi - lo)
+                ),
                 "complex_l2_rel": None,
                 "mag_l2_rel": None,
                 "real_energy_share": None,
@@ -510,11 +638,12 @@ def _audit_code_compression(
     orig_ref = internal_code if isinstance(internal_code, np.ndarray) else None
     sha_before = array_sha256(orig_ref) if orig_ref is not None else None
 
-    arr = np.asarray(internal_code)
+    arr = np.array(internal_code, copy=True)
     if np.issubdtype(arr.dtype, np.bool_) or not np.issubdtype(arr.dtype, np.number):
         raise ValueError(f"internal_code must have a numeric dtype, got {arr.dtype!r}")
     if arr.ndim == 0 or arr.size == 0:
         raise ValueError(f"internal_code must be non-empty with ndim >= 1, got shape {arr.shape}")
+    arr.setflags(write=False)
 
     if was_batched:
         if int(arr.shape[0]) != int(batch_size):
@@ -562,10 +691,29 @@ def _audit_code_compression(
 
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         if np.issubdtype(code_2d.dtype, np.integer):
-            mags = np.abs(code_2d.astype(np.float64, copy=False))
+            t_int = math.floor(active_thresh)
+            info = np.iinfo(code_2d.dtype)
+            if np.issubdtype(code_2d.dtype, np.unsignedinteger):
+                if t_int >= int(info.max):
+                    active_mask = np.zeros(code_2d.shape, dtype=np.bool_)
+                else:
+                    active_mask = code_2d > np.asarray(t_int, dtype=code_2d.dtype)
+            else:
+                pos_gt = (
+                    np.zeros(code_2d.shape, dtype=np.bool_)
+                    if t_int >= int(info.max)
+                    else (code_2d > np.asarray(t_int, dtype=code_2d.dtype))
+                )
+                neg_lt = (
+                    np.zeros(code_2d.shape, dtype=np.bool_)
+                    if (-t_int) <= int(info.min)
+                    else (code_2d < np.asarray(-t_int, dtype=code_2d.dtype))
+                )
+                active_mask = pos_gt | neg_lt
+            active_counts = np.sum(active_mask, axis=1).astype(np.float64)
         else:
             mags = np.abs(code_2d)
-        active_counts = np.sum(mags > active_thresh, axis=1).astype(np.float64)
+            active_counts = np.sum(mags > active_thresh, axis=1).astype(np.float64)
     active_mean = float(np.mean(active_counts))
     active_frac = _finite_or_none(active_mean / float(n_dims)) if n_dims > 0 else None
     sparsity = _finite_or_none(1.0 - float(active_frac)) if active_frac is not None else None
@@ -707,12 +855,11 @@ def audit_boundary_codec(
             code_itemsize_bytes=code_itemsize_bytes,
         )
 
-    waves_finite = bool(
-        r_meta["all_finite"]
-        and rt_meta["all_finite"]
-        and (p_meta["all_finite"] if p_meta is not None else True)
+    rt_finite = bool(r_meta["all_finite"] and rt_meta["all_finite"])
+    pred_finite = (
+        bool(r_meta["all_finite"] and p_meta["all_finite"]) if p_meta is not None else True
     )
-    all_finite = bool(waves_finite and code_fin)
+    all_finite = bool(rt_finite and pred_finite and code_fin)
 
     def _check_readonly() -> bool:
         checks = [
@@ -722,54 +869,6 @@ def audit_boundary_codec(
             (code_sha0 == array_sha256(code_ref)) if code_ref is not None else True,
         ]
         return all(checks)
-
-    if not waves_finite:
-        rt_block = _empty_reconstruction_block(D, band_groups_spec)
-        pred_block = _empty_reconstruction_block(D, band_groups_spec) if p_view is not None else None
-        gap_block = (
-            {
-                "complex_l2_rel_gap": None,
-                "mag_l2_rel_gap": None,
-                "snr_loss_db": None,
-                "prediction_retention_ratio": None,
-            }
-            if p_view is not None
-            else None
-        )
-        return sanitize_for_strict_json(
-            {
-                "kind": "bugscope_boundary_codec_audit",
-                "schema_version": "1.0",
-                "name": str(name),
-                "all_finite": False,
-                "non_finite_input": True,
-                "read_only_ok": _check_readonly(),
-                "shape": r_meta["orig_shape"],
-                "n_samples": int(B),
-                "n_bands": int(D),
-                "temporal_len": int(T),
-                "is_complex": r_meta["is_complex"],
-                "roundtrip": rt_block,
-                "predicted": pred_block,
-                "predicted_vs_roundtrip": gap_block,
-                "code_compression": code_audit,
-                "summary": {
-                    "roundtrip_complex_l2_rel": None,
-                    "roundtrip_mag_l2_rel": None,
-                    "roundtrip_phase_error_share": None,
-                    "predicted_complex_l2_rel": None,
-                    "predicted_mag_l2_rel": None,
-                    "predicted_phase_error_share": None,
-                    "predicted_snr_loss_db": None,
-                    "dense_compression_ratio": (
-                        code_audit["dense_compression_ratio"] if code_audit is not None else None
-                    ),
-                    "active_compression_ratio": (
-                        code_audit["active_compression_ratio"] if code_audit is not None else None
-                    ),
-                },
-            }
-        )
 
     # Pair-independent native peak scaling restricted to active support_mask channels so
     # s_predicted never perturbs roundtrip and masked-out channels never underflow active bands.
@@ -783,33 +882,34 @@ def audit_boundary_codec(
             )
         return max(_component_peak(a_scope), _component_peak(b_scope))
 
-    scale_rt = _pair_common_scale(r_view, rt_view)
-    r_rt_s = _scale_to_c128(r_view, scale_rt)
-    rt_s = _scale_to_c128(rt_view, scale_rt)
-
-    rt_block = _compute_reconstruction_block(
-        r_rt_s,
-        rt_s,
-        common_scale=scale_rt,
-        band_groups_spec=band_groups_spec,
-        top_k_bands=top_k,
-        support_mask=mask_bool,
-    )
-
-    pred_block: Optional[Dict[str, Any]] = None
-    gap_block: Optional[Dict[str, Any]] = None
-    if p_view is not None:
-        scale_pred = _pair_common_scale(r_view, p_view)
-        r_p_s = _scale_to_c128(r_view, scale_pred)
-        p_s = _scale_to_c128(p_view, scale_pred)
-        pred_block = _compute_reconstruction_block(
-            r_p_s,
-            p_s,
-            common_scale=scale_pred,
+    if rt_finite:
+        scale_rt = _pair_common_scale(r_view, rt_view)
+        rt_block = _compute_reconstruction_block(
+            r_view,
+            rt_view,
+            common_scale=scale_rt,
             band_groups_spec=band_groups_spec,
             top_k_bands=top_k,
             support_mask=mask_bool,
         )
+    else:
+        rt_block = _empty_reconstruction_block(D, band_groups_spec, support_mask=mask_bool)
+
+    pred_block: Optional[Dict[str, Any]] = None
+    gap_block: Optional[Dict[str, Any]] = None
+    if p_view is not None:
+        if pred_finite:
+            scale_pred = _pair_common_scale(r_view, p_view)
+            pred_block = _compute_reconstruction_block(
+                r_view,
+                p_view,
+                common_scale=scale_pred,
+                band_groups_spec=band_groups_spec,
+                top_k_bands=top_k,
+                support_mask=mask_bool,
+            )
+        else:
+            pred_block = _empty_reconstruction_block(D, band_groups_spec, support_mask=mask_bool)
         c_gap = (
             _finite_or_none(float(pred_block["complex_l2_rel"]) - float(rt_block["complex_l2_rel"]))
             if (pred_block["complex_l2_rel"] is not None and rt_block["complex_l2_rel"] is not None)

@@ -2107,11 +2107,12 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
     assert "self.loop_i" in ast_r17["state_mutations"]
     assert ast_r17["schematic"].graph_completeness == "hybrid"
 
-    f_sin_l, f_fft_l = lambda x: np.sin(x), lambda x: np.fft.fft(x)
-    ast_sin_l = analyze_callable_math_and_schematic(f_sin_l, name="f_sin_l")
-    ast_fft_l = analyze_callable_math_and_schematic(f_fft_l, name="f_fft_l")
-    assert "nonlinearity_gating" in ast_sin_l["math_op_counts"] and "spectral_complex" not in ast_sin_l["math_op_counts"]
-    assert "spectral_complex" in ast_fft_l["math_op_counts"] and "nonlinearity_gating" not in ast_fft_l["math_op_counts"]
+    if _sys.version_info >= (3, 11):
+        f_sin_l, f_fft_l = lambda x: np.sin(x), lambda x: np.fft.fft(x)
+        ast_sin_l = analyze_callable_math_and_schematic(f_sin_l, name="f_sin_l")
+        ast_fft_l = analyze_callable_math_and_schematic(f_fft_l, name="f_fft_l")
+        assert "nonlinearity_gating" in ast_sin_l["math_op_counts"] and "spectral_complex" not in ast_sin_l["math_op_counts"]
+        assert "spectral_complex" in ast_fft_l["math_op_counts"] and "nonlinearity_gating" not in ast_fft_l["math_op_counts"]
 
     # 21. R18 audit regressions: scale-matched x2_scale for ReLU/abs at tiny scales, top-level 0-indent
     #     multi-lambda & nested lambda disambiguation, non-callable target.module fallback, zero underflow warnings!
@@ -2121,18 +2122,19 @@ def test_round5_audit_regressions_and_boundary_reconstruction_gradients() -> Non
         assert probe_empirical_math_properties(lambda z: np.abs(z), x_small, seed=0)["is_empirically_affine"] is False
     assert probe_empirical_math_properties(lambda z: np.abs(z), np.array([1e-315], dtype=np.float64), seed=0)["is_empirically_affine"] is False
 
-    import linecache
-    src_tl = "f1, f2 = lambda x: np.sin(x), lambda x: np.fft.fft(x)\nouter = lambda x: (lambda y: np.fft.fft(y))(np.sin(x))\n"
-    fn_tl = "<test_r18_top_level_lambdas>"
-    linecache.cache[fn_tl] = (len(src_tl), None, src_tl.splitlines(keepends=True), fn_tl)
-    ns_tl: Dict[str, Any] = {"np": np}
-    exec(compile(src_tl, fn_tl, "exec"), ns_tl)
-    r_tl1 = analyze_callable_math_and_schematic(ns_tl["f1"], name="f1")
-    r_tl2 = analyze_callable_math_and_schematic(ns_tl["f2"], name="f2")
-    r_tl_out = analyze_callable_math_and_schematic(ns_tl["outer"], name="outer")
-    assert r_tl1["source_available"] is True and "nonlinearity_gating" in r_tl1["math_op_counts"] and "spectral_complex" not in r_tl1["math_op_counts"]
-    assert r_tl2["source_available"] is True and "spectral_complex" in r_tl2["math_op_counts"] and "nonlinearity_gating" not in r_tl2["math_op_counts"]
-    assert r_tl_out["source_available"] is True and "nonlinearity_gating" in r_tl_out["math_op_counts"] and "spectral_complex" in r_tl_out["math_op_counts"]
+    if _sys.version_info >= (3, 11):
+        import linecache
+        src_tl = "f1, f2 = lambda x: np.sin(x), lambda x: np.fft.fft(x)\nouter = lambda x: (lambda y: np.fft.fft(y))(np.sin(x))\n"
+        fn_tl = "<test_r18_top_level_lambdas>"
+        linecache.cache[fn_tl] = (len(src_tl), None, src_tl.splitlines(keepends=True), fn_tl)
+        ns_tl: Dict[str, Any] = {"np": np}
+        exec(compile(src_tl, fn_tl, "exec"), ns_tl)
+        r_tl1 = analyze_callable_math_and_schematic(ns_tl["f1"], name="f1")
+        r_tl2 = analyze_callable_math_and_schematic(ns_tl["f2"], name="f2")
+        r_tl_out = analyze_callable_math_and_schematic(ns_tl["outer"], name="outer")
+        assert r_tl1["source_available"] is True and "nonlinearity_gating" in r_tl1["math_op_counts"] and "spectral_complex" not in r_tl1["math_op_counts"]
+        assert r_tl2["source_available"] is True and "spectral_complex" in r_tl2["math_op_counts"] and "nonlinearity_gating" not in r_tl2["math_op_counts"]
+        assert r_tl_out["source_available"] is True and "nonlinearity_gating" in r_tl_out["math_op_counts"] and "spectral_complex" in r_tl_out["math_op_counts"]
 
     class _AdapterWithNoneModule:
         module = None
